@@ -1,4 +1,4 @@
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "high"
 model_verbosity = "low"
 model_post_turn_compact_threshold_percent = 75
@@ -44,6 +44,9 @@ url = "https://developers.openai.com/mcp"
 [plugins."computer-history@openai-bundled"]
 enabled = true
 
+[plugins."mattpocock-skills@mattpocock"]
+enabled = true
+
 [desktop]
 ambient-suggestions-enabled = true
 appearanceDarkCodeThemeId = "catppuccin"
@@ -63,6 +66,12 @@ keepRemoteControlAwakeWhilePluggedIn = true
 mac-menu-bar-enabled = false
 preventSleepWhileRunning = true
 toys-confetti-enabled = false
+git-commit-instructions = """
+Use "[ACTION] short description" as commit names
+Actions: ADD, UPD, FIX, REF, DEL
+
+Don't write in description unless commit descriptions doesn't fit name (like humans would do)"""
+worktree-confirm-before-delete = false
 
 [desktop.appearanceDarkChromeTheme]
 accent = "#cba6f7"

@@ -1,5 +1,64 @@
 {
   "Preferences": {
+    "SoundForEsc": false,
+    "GlobalKeyMap": {
+      "0x9-0x40000": {
+        "Text": "",
+        "Action": 32
+      },
+      "0xf72b-0x100000": {
+        "Text": "",
+        "Action": 4
+      },
+      "0xf72d-0x20000": {
+        "Text": "",
+        "Action": 8
+      },
+      "0xf703-0x300000": {
+        "Text": "",
+        "Action": 0
+      },
+      "0xf701-0x300000": {
+        "Text": "",
+        "Action": 6
+      },
+      "0xf72d-0x100000": {
+        "Text": "",
+        "Action": 8
+      },
+      "0x19-0x60000": {
+        "Text": "",
+        "Action": 39
+      },
+      "0xf702-0x300000": {
+        "Text": "",
+        "Action": 2
+      },
+      "0xf703-0x320000": {
+        "Text": "",
+        "Action": 34
+      },
+      "0xf700-0x300000": {
+        "Text": "",
+        "Action": 7
+      },
+      "0xf72c-0x100000": {
+        "Text": "",
+        "Action": 9
+      },
+      "0xf729-0x100000": {
+        "Text": "",
+        "Action": 5
+      },
+      "0xf72c-0x20000": {
+        "Text": "",
+        "Action": 9
+      },
+      "0xf702-0x320000": {
+        "Text": "",
+        "Action": 33
+      }
+    },
     "New Bookmarks": [
       {
         "Ansi 7 Color (Light)": {
@@ -1446,6 +1505,7 @@
           "Green Component": 0.843137264251709
         },
         "HotKey Characters": "\u0014",
+        "Is Dynamic Profile": true,
         "Scrollback Lines": 100000,
         "Badge Color (Dark)": {
           "Red Component": 0.9787440299987793,
@@ -1629,9 +1689,7 @@
           "Alpha Component": 0.5,
           "Green Component": 0.11610633058398889
         },
-        "Tags": [
-          "Dynamic"
-        ],
+        "Tags": [],
         "Custom Command": "No",
         "Jobs to Ignore": [
           "rlogin",
@@ -1765,8 +1823,8 @@
           "Alpha Component": 1.0,
           "Green Component": 0.24931684136390686
         },
-        "Window Type": 0,
         "HotKey Window Animates": true,
+        "Window Type": 0,
         "ASCII Anti Aliased": true,
         "Cursor Guide Color (Dark)": {
           "Red Component": 0.37649588016392954,
@@ -2042,102 +2100,9 @@
         "Non-ASCII Anti Aliased": true
       }
     ],
-    "Default Bookmark Guid": "profile-1",
-    "AIFeatureHostedFileSearch": true,
-    "SoundForEsc": false,
-    "VisualIndicatorForEsc": false,
-    "AIFeatureHostedWebSearch": true,
-    "OpenNoWindowsAtStartup": false,
-    "AITermAPI": 2,
-    "PointerActions": {
-      "Gesture,ThreeFingerSwipeDown,,": {
-        "Action": "kPrevWindowPointerAction"
-      },
-      "Gesture,ThreeFingerSwipeUp,,": {
-        "Action": "kNextWindowPointerAction"
-      },
-      "Button,1,1,,": {
-        "Action": "kContextMenuPointerAction"
-      },
-      "Gesture,ThreeFingerSwipeLeft,,": {
-        "Action": "kPrevTabPointerAction"
-      },
-      "Gesture,ThreeFingerSwipeRight,,": {
-        "Action": "kNextTabPointerAction"
-      },
-      "Button,2,1,,": {
-        "Action": "kPasteFromClipboardPointerAction"
-      }
-    },
-    "AIVectorStore": 1,
-    "GlobalKeyMap": {
-      "0x9-0x40000": {
-        "Text": "",
-        "Action": 32
-      },
-      "0xf72b-0x100000": {
-        "Text": "",
-        "Action": 4
-      },
-      "0xf72d-0x20000": {
-        "Text": "",
-        "Action": 8
-      },
-      "0xf703-0x300000": {
-        "Text": "",
-        "Action": 0
-      },
-      "0xf701-0x300000": {
-        "Text": "",
-        "Action": 6
-      },
-      "0xf72d-0x100000": {
-        "Text": "",
-        "Action": 8
-      },
-      "0x19-0x60000": {
-        "Text": "",
-        "Action": 39
-      },
-      "0xf702-0x300000": {
-        "Text": "",
-        "Action": 2
-      },
-      "0xf703-0x320000": {
-        "Text": "",
-        "Action": 34
-      },
-      "0xf700-0x300000": {
-        "Text": "",
-        "Action": 7
-      },
-      "0xf72c-0x100000": {
-        "Text": "",
-        "Action": 9
-      },
-      "0xf729-0x100000": {
-        "Text": "",
-        "Action": 5
-      },
-      "0xf72c-0x20000": {
-        "Text": "",
-        "Action": 9
-      },
-      "0xf702-0x320000": {
-        "Text": "",
-        "Action": 33
-      }
-    },
-    "PromptOnQuit": false,
-    "OnlyWhenMoreTabs": true,
-    "AIFeatureStreamingResponses": true,
-    "HapticFeedbackForEsc": false,
-    "AiModel": "tgpt/gpt-oss-120b",
-    "AIFeatureHostedCodeInterpeter": true,
     "OpenArrangementAtStartup": false,
-    "SplitPaneDimmingAmount": 0.14532641006097563,
-    "TabStyleWithAutomaticOption": 5,
-    "findMode_iTerm": 0,
+    "VisualIndicatorForEsc": false,
+    "Default Bookmark Guid": "profile-1",
     "Custom Color Presets": {
       "Lovelace": {
         "Ansi 7 Color": {
@@ -2324,10 +2289,44 @@
         }
       }
     },
+    "PromptOnQuit": false,
+    "AIFeatureHostedWebSearch": true,
+    "findMode_iTerm": 0,
+    "AIFeatureStreamingResponses": true,
+    "OnlyWhenMoreTabs": true,
+    "AIFeatureHostedCodeInterpeter": true,
+    "AIFeatureHostedFileSearch": true,
+    "SplitPaneDimmingAmount": 0.14532641006097563,
     "AllowClipboardAccess": true,
-    "TabViewType": 0,
+    "PreventEscapeSequenceFromClearingHistory": false,
+    "AiModel": "tgpt/gpt-oss-120b",
+    "AITermAPI": 2,
+    "OpenNoWindowsAtStartup": false,
     "AIFeatureFunctionCalling": true,
+    "PointerActions": {
+      "Gesture,ThreeFingerSwipeDown,,": {
+        "Action": "kPrevWindowPointerAction"
+      },
+      "Gesture,ThreeFingerSwipeUp,,": {
+        "Action": "kNextWindowPointerAction"
+      },
+      "Button,1,1,,": {
+        "Action": "kContextMenuPointerAction"
+      },
+      "Gesture,ThreeFingerSwipeLeft,,": {
+        "Action": "kPrevTabPointerAction"
+      },
+      "Gesture,ThreeFingerSwipeRight,,": {
+        "Action": "kNextTabPointerAction"
+      },
+      "Button,2,1,,": {
+        "Action": "kPasteFromClipboardPointerAction"
+      }
+    },
+    "TabStyleWithAutomaticOption": 5,
+    "HapticFeedbackForEsc": false,
     "ShowFullScreenTabBar": false,
-    "PreventEscapeSequenceFromClearingHistory": false
+    "TabViewType": 0,
+    "AIVectorStore": 1
   }
 }

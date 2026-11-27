@@ -69,7 +69,7 @@ else
   alias myip='ifconfig | sed -En "s/127.0.0.1//;s/.*inet (addr:)?(([0-9]*\.){3}[0-9]*).*/\2/p"'
 fi
 alias ports='lsof -i -P -n | grep LISTEN'
-function killport() { lsof -tiTCP:"${1:?Usage: killport <port>}" -sTCP:LISTEN | xargs kill -9 ; }
+function killport() { lsof -tiTCP:"${1:?Usage: killport <port>}" -sTCP:LISTEN | xargs kill -9; }
 
 if command -v lazygit >/dev/null 2>&1; then
   alias lg='lazygit'
@@ -85,6 +85,6 @@ function gud {
     git pull --rebase &&
     git fetch --all --tags --prune --jobs=10 || return
   if [[ "$branch" != "$main_branch" ]]; then
-    git branch --delete -- "$branch"
+    git branch -D -- "$branch"
   fi
 }
