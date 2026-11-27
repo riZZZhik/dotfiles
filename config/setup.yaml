@@ -37,6 +37,7 @@ setup-terminal:
     - gh                          #                                        https://cli.github.com
     - git                         #                                        https://git-scm.com
     - git-lfs                     # Git storage for large files          — https://git-lfs.com
+    - glab                        # GitLab CLI                           — https://docs.gitlab.com/cli/
     - htop                        #                                        https://htop.dev
     - iproute2mac                 # Linux-style network commands         — https://github.com/brona/iproute2mac
     - lazygit                     # Terminal Git interface               — https://github.com/jesseduffield/lazygit
@@ -48,7 +49,7 @@ setup-terminal:
     - yt-dlp                      # Video and audio downloader           — https://github.com/yt-dlp/yt-dlp
     - terminal-notifier           # Desktop notifications from scripts   — https://github.com/julienXX/terminal-notifier
 
-  apt: [zsh, git, git-lfs, gh, ripgrep, fd-find, bat, eza, duf, htop, curl, wget, unzip, lsof, trash-cli, openssh-client, iproute2]
+  apt: [zsh, git, git-lfs, gh, glab, ripgrep, fd-find, bat, eza, duf, htop, curl, wget, unzip, lsof, trash-cli, openssh-client, iproute2]
   release: [atuin, fzf, sheldon, starship, zoxide, delta, lazygit, dust]
 
   extras:

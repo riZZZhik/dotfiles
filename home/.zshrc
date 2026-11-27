@@ -49,6 +49,7 @@ setopt SHARE_HISTORY
 export ZSH="$HOME/.local/share/sheldon/repos/github.com/ohmyzsh/ohmyzsh"
 plugins=(
   git            # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/git
+  glab           # GitLab CLI completion
   docker         # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/docker
   docker-compose # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/docker-compose
   sudo           # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins/sudo

@@ -31,6 +31,7 @@ class LinuxTests(unittest.TestCase):
         self.assertEqual(config.collect_copy_settings(ROOT), ("home", "codex"))
         self.assertEqual(config.collect_apps(ROOT), ("codex",))
         self.assertEqual({p.kind for p in config.collect_packages(stages)}, {"apt", "release"})
+        self.assertIn(config.Package("apt", "glab"), config.collect_packages(stages))
         self.assertEqual(
             [c.destination for s in stages for c in s.configuration], [".codex/AGENTS.md"]
         )

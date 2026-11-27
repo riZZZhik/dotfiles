@@ -134,10 +134,11 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlapping owners"):
             model.load_catalog(self.root)
 
-    def test_cli_installs_github_cli_alongside_git(self):
+    def test_terminal_installs_git_and_hosting_clis(self):
         self.selected.add("setup-terminal")
         self.assertTrue(
-            {"gh", "git", "git-lfs"} <= {p.name for p in model.collect_packages(self.stages())}
+            {"gh", "git", "git-lfs", "glab"}
+            <= {p.name for p in model.collect_packages(self.stages())}
         )
 
     def test_macos_commands_and_vscode_associations_have_separate_settings(self):

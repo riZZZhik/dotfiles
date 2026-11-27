@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$HOME/.dotfiles"
 export TERM=xterm-256color
-for tool in zsh sheldon starship atuin fzf zoxide git git-lfs gh delta lazygit uv nvim tmux direnv rg fd bat eza duf dust htop curl wget unzip lsof trash ssh ip; do
+for tool in zsh sheldon starship atuin fzf zoxide git git-lfs gh glab delta lazygit uv nvim tmux direnv rg fd bat eza duf dust htop curl wget unzip lsof trash ssh ip; do
   command -v "$tool" >/dev/null || { echo "Missing CLI: $tool" >&2; exit 1; }
 done
 [[ ! -e "$HOME/.config/karabiner" && ! -e "$HOME/.config/linearmouse" ]]
