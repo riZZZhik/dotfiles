@@ -201,6 +201,8 @@ settings:
       - duti -s com.microsoft.VSCode public.json all
       - duti -s com.microsoft.VSCode public.yaml all
       - duti -s com.microsoft.VSCode net.daringfireball.markdown all
+      - duti -s com.microsoft.VSCode public.python-script all
+      - duti -s com.microsoft.VSCode com.netscape.javascript-source all
 
   iterm:
     domain: com.googlecode.iterm2

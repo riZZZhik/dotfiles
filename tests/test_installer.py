@@ -144,7 +144,7 @@ class InstallerTests(unittest.TestCase):
     def test_macos_commands_and_vscode_associations_have_separate_settings(self):
         settings = model.load("macos")
         self.assertNotIn("editor", settings)
-        self.assertEqual(len(model.load("vscode")["file_associations"]), 6)
+        self.assertIn("file_associations", model.load("vscode"))
         self.assertIn("destination", model.load("iterm"))
         with patch.object(configuration.subprocess, "run") as run:
             configuration.macos_preferences()
@@ -183,7 +183,22 @@ class InstallerTests(unittest.TestCase):
             ),
         ):
             configuration.apply(self.root, self.stages(), command="install")
-        self.assertEqual(len(log.read_text().splitlines()), 6)
+        self.assertEqual(
+            log.read_text().splitlines(),
+            [
+                f"-s com.microsoft.VSCode {file_type} all"
+                for file_type in (
+                    "public.plain-text",
+                    "public.source-code",
+                    "public.shell-script",
+                    "public.json",
+                    "public.yaml",
+                    "net.daringfireball.markdown",
+                    "public.python-script",
+                    "com.netscape.javascript-source",
+                )
+            ],
+        )
 
     def test_unknown_stage_actions_are_rejected(self):
         path = self.root / "config/setup.yaml"
