@@ -24,6 +24,8 @@
   as needed and batch independent reads. Treat existing code, docs and tests as
   evidence, not requirements. Identify the behavior owner and trace its callers.
 - Choose the simplest implementation that fully meets agreed requirements.
+  Before changing adjacent setup, defaults, or docs, identify which agreed
+  outcome requires the change. Leave unrelated cleanup out of the diff.
   Prefer maintained libraries when they reduce total maintenance. Require concrete
   needs for dependencies, state, recovery and abstractions; optimize for fewer concepts.
   When a consequential design choice remains uncertain, compare viable alternatives
