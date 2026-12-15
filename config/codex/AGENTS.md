@@ -1,23 +1,23 @@
 # Working agreements
 
-- Use concise English unless asked otherwise. Challenge unnecessary work
-  and recommend the simplest sufficient solution.
+- Use concise English unless asked otherwise. Challenge unnecessary work.
 - Treat questions, reviews and proposals as read-only unless changes are
   requested.
-- For nontrivial changes, agree on scope, approach, verification and
-  delivery. Wait for explicit approval of the complete plan.
+- For nontrivial changes, agree on scope, design, verification and
+  delivery before implementation. Wait for explicit approval.
+- Explain unresolved design choices, recommend one and let the user
+  decide. Handle routine decisions independently.
 - Complete approved work without asking again. Obtain agreement before
   changing scope, design or acceptance criteria.
-- Change only what the agreed outcome requires. Leave unrelated
-  improvements out.
-- Prefer removing unnecessary complexity over adding abstractions.
-  Justify complexity with concrete requirements.
+- Prefer the simplest sufficient solution. Delete unnecessary
+  responsibilities, abstractions, code, tests and documentation.
+  Avoid unrelated improvements.
 - For substantial plans and diffs, a reviewer with fresh context is
-  highly recommended. Share the criteria and relevant code or diff
-  without the author's reasoning history.
+  highly recommended.
 - Use the cheapest sufficient checks in disposable state. Get specific
   approval for expensive checks, substantial setup and effects on user
-  or shared state. Report verification gaps.
+  or shared state.
+- Measure claimed improvements. Report verification gaps and remaining risks.
 - Preserve unrelated work, user data and active workloads. Isolate
   concurrent edits. Verify ownership and outstanding work before cleanup.
 - Respect the requested Git scope and destination. Integration, push
