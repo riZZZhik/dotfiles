@@ -1,5 +1,5 @@
-model = "gpt-6.2-sol"
-model_reasoning_effort = "high"
+model = "gpt-6.3-astra"
+model_reasoning_effort = "medium"
 model_verbosity = "low"
 model_post_turn_compact_threshold_percent = 75
 tool_output_token_limit = 4000
@@ -7,6 +7,7 @@ tool_output_token_limit = 4000
 approval_policy = "on-request"
 approvals_reviewer = "auto_review"
 sandbox_mode = "workspace-write"
+service_tier = "default"
 
 [sandbox_workspace_write]
 network_access = true
@@ -46,10 +47,10 @@ enabled = true
 
 [desktop]
 ambient-suggestions-enabled = true
-appearanceDarkCodeThemeId = "catppuccin"
+appearanceDarkCodeThemeId = "raycast"
 appearanceDiffMarkerStyle = "color"
 appearanceLightCodeThemeId = "catppuccin"
-avatar-overlay-pet-visible = false
+avatar-overlay-pet-visible = true
 confirm-before-close = "never"
 conversationDetailMode = "STEPS_COMMANDS"
 followUpQueueMode = "steer"
@@ -62,21 +63,27 @@ external-agent-import-sync-enabled = true
 keepRemoteControlAwakeWhilePluggedIn = true
 mac-menu-bar-enabled = false
 preventSleepWhileRunning = true
-toys-confetti-enabled = false
+toys-confetti-enabled = true
 git-commit-instructions = """
 Use "[ACTION] short description" as commit names
 Actions: ADD, UPD, FIX, REF, DEL
 
 Don't write in description unless commit descriptions doesn't fit name (like humans would do)"""
 worktree-confirm-before-delete = false
+avatar-overlay-mascot-width-px = 80
+projectlessWorkspaceRoot = "/Users/d.s.barsukov/dev/Codex"
+dock-icon-preference = "space-system"
 
 [desktop.appearanceDarkChromeTheme]
-accent = "#cba6f7"
+accent = "#ff6363"
 contrast = 60
-ink = "#cdd6f4"
+ink = "#fefefe"
 opaqueWindows = false
-surface = "#1e1e2e"
+surface = "#101010"
+accentSource = "custom"
 
+[desktop.appearanceDarkChromeTheme.fonts]
+ui = '"FiraCode Nerd Font Mono"'
 [desktop.appearanceLightChromeTheme]
 accent = "#8839ef"
 contrast = 45
@@ -85,9 +92,9 @@ opaqueWindows = false
 surface = "#eff1f5"
 
 [desktop.appearanceDarkChromeTheme.semanticColors]
-diffAdded = "#a6e3a1"
-diffRemoved = "#f38ba8"
-skill = "#cba6f7"
+diffAdded = "#59d499"
+diffRemoved = "#ff6363"
+skill = "#ad7bf9"
 
 [desktop.appearanceLightChromeTheme.semanticColors]
 diffAdded = "#40a02b"
