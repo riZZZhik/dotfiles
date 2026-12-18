@@ -1,11 +1,12 @@
 """Synchronize portable Codex settings while keeping excluded fields local."""
 
+import sys
 from collections.abc import Mapping
 from fnmatch import fnmatchcase
+from typing import ClassVar
 
 import tomlkit
 
-from ..config import path
 from .base import App, write_if_changed
 
 MISSING = object()
@@ -48,6 +49,13 @@ def merge(base, local, shared, prefix=(), initial=False):
 
 class Codex(App):
     NAME = "codex"
+    DEFAULTS: ClassVar[dict] = {
+        "shared": "config/codex/config.toml",
+        "private": "~/.dotfiles_secret/codex/mcp.toml",
+        "destination": "~/.codex/config.toml",
+        "backups": ".private/backups/codex",
+        "baseline": "~/.local/state/dotfiles/codex/baseline.toml",
+    }
 
     def excluded(self, keys, value):
         if len(keys) == 2 and keys[0] == "mcp_servers":
@@ -106,20 +114,22 @@ class Codex(App):
                     raise ValueError(f"Cannot replace table containing local fields: {key}")
                 document[key] = value
 
-    def install(self, *, copy_settings: bool = True) -> None:
-        self.install_once(self.sync if copy_settings else self.adopt_settings, configured=False)
+    def copy_settings(self) -> None:
+        self.sync(export=False)
 
     def adopt_settings(self) -> None:
-        destination = path(self.CONFIG["destination"])
+        destination = self.setup.path(self.CONFIG["destination"])
         if not destination.exists():
             raise FileNotFoundError(
                 "Codex has no settings yet; export will retry after first setup."
             )
         self.sync(adopt=True)
 
-    def sync(self, *, adopt=False):
-        destination = path(self.CONFIG["destination"])
-        baseline = path(self.CONFIG["baseline"])
+    def sync(self, *, adopt=False, export=True):
+        if "local_only" not in self.CONFIG:
+            raise ValueError("Restore setup-codex.settings.codex.local_only before syncing Codex.")
+        destination = self.setup.path(self.CONFIG["destination"])
+        baseline = self.setup.path(self.CONFIG["baseline"])
         files = (destination, self.SHARED, baseline, self.PRIVATE)
         if any(p.is_symlink() for p in files):
             raise ValueError("Codex sync files must not be symlinks.")
@@ -148,8 +158,54 @@ class Codex(App):
             values = current
         else:
             values = merge(self.portable(base), current, repo, initial=originals[2] is None)
+            for name, server in values.get("mcp_servers", {}).items():
+                current_server = local.get("mcp_servers", {}).get(name, {})
+                if (
+                    isinstance(current_server, Mapping)
+                    and current_server.get("url") != server.get("url")
+                    and any(
+                        key in current_server
+                        for key in (
+                            "http_headers",
+                            "http_headers_helper",
+                            "bearer_token",
+                            "bearer_token_env_var",
+                            "env_http_headers",
+                        )
+                    )
+                ):
+                    raise ValueError(
+                        f"Review local authentication before changing mcp_servers.{name}.url"
+                    )
             self.update(local, values, preserve_local=True)
+            workspace = self.CONFIG.get("projectless_workspace_root")
+            if not export and sys.platform == "darwin" and workspace:
+                desktop = local.setdefault("desktop", {})
+                if "projectlessWorkspaceRoot" not in desktop:
+                    directory = self.setup.path(workspace)
+                    directory.mkdir(parents=True, exist_ok=True)
+                    local["desktop"]["projectlessWorkspaceRoot"] = str(directory)
 
+        if export:
+            self.export(values, shared, private, private_servers, adopt)
+        if any((p.read_text() if p.exists() else None) != old for p, old in zip(files, originals)):
+            raise RuntimeError("Codex settings changed during sync; retry after edits finish.")
+        if not adopt:
+            self.write(destination, tomlkit.dumps(local))
+        if export:
+            if originals[3] is not None:
+                self.write(self.PRIVATE, tomlkit.dumps(private))
+            self.write(self.SHARED, tomlkit.dumps(shared))
+        else:
+            # Only repository values have been imported. Local overrides still
+            # need to be exported when the user eventually enables sync.
+            values = repo
+        # A missing private file must not look like deletion of all its servers.
+        if private.get("mcp_servers"):
+            values = {**values, "_dotfiles_private_mcp": True}
+        write_if_changed(baseline, tomlkit.dumps(values))
+
+    def export(self, values, shared, private, private_servers, adopt):
         public = dict(values)
         servers = public.pop("mcp_servers", {})
         shared_servers = {k: v for k, v in servers.items() if k not in private_servers}
@@ -162,19 +218,8 @@ class Codex(App):
             work = dict(private_servers) if adopt else {}
             work.update({k: v for k, v in servers.items() if k in private_servers})
             self.update(private, {"mcp_servers": work} if work else {})
-        if any((p.read_text() if p.exists() else None) != old for p, old in zip(files, originals)):
-            raise RuntimeError("Codex settings changed during sync; retry after edits finish.")
-        if not adopt:
-            self.write(destination, tomlkit.dumps(local))
-        if originals[3] is not None:
-            self.write(self.PRIVATE, tomlkit.dumps(private))
-        self.write(self.SHARED, tomlkit.dumps(shared))
-        # A missing private file must not look like deletion of all its servers.
-        if private.get("mcp_servers"):
-            values = {**values, "_dotfiles_private_mcp": True}
-        write_if_changed(baseline, tomlkit.dumps(values))
 
-    def __init__(self):
-        super().__init__()
-        self.PRIVATE = path(self.CONFIG["private"])
-        self.WATCH_PATHS = (self.SHARED, path(self.CONFIG["destination"]), self.PRIVATE)
+    def __init__(self, setup):
+        super().__init__(setup)
+        self.PRIVATE = self.setup.path(self.CONFIG["private"])
+        self.WATCH_PATHS = (self.SHARED, self.setup.path(self.CONFIG["destination"]), self.PRIVATE)

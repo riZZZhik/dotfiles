@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ import json5
 
 from src import apps
 from src.apps.vscode import VSCode
+from src.config import Setup
 
 
 class VSCodeSyncTests(unittest.TestCase):
@@ -27,10 +29,6 @@ class VSCodeSyncTests(unittest.TestCase):
         (self.shared / "keybindings.json").write_text("[]\n")
         (self.shared / "extensions.txt").write_text("# Empty fixture.\n")
         self.state = self.root / "state"
-        for target in ("src.apps.base.STATE", "src.apps.vscode.STATE"):
-            mock = patch(target, self.state)
-            mock.start()
-            self.addCleanup(mock.stop)
         settings = {
             "shared": str(self.shared),
             "private": str(self.root / "private/settings.local.jsonc"),
@@ -40,8 +38,17 @@ class VSCodeSyncTests(unittest.TestCase):
             "cli": "fixture-code",
             "extension_timeout_seconds": 1,
         }
-        with patch("src.apps.base.load", return_value=settings):
-            self.adapter = VSCode()
+        self.setup = Setup(
+            self.root,
+            {"vscode": settings},
+            {"state": "state", "enabled": False},
+            ("vscode",),
+            (),
+        )
+        mock = patch.object(apps, "install_agent")
+        mock.start()
+        self.addCleanup(mock.stop)
+        self.adapter = VSCode(self.setup)
         self.adapter.USER.mkdir()
         self.adapter.EXTENSIONS.write_text("[]")
         (self.adapter.USER / "settings.json").write_text("{}\n")
@@ -55,6 +62,9 @@ class VSCodeSyncTests(unittest.TestCase):
         }
 
     def test_commented_splits_preserve_layout_regions_and_private_boundaries(self):
+        (self.shared / "settings.jsonc").write_text(
+            '{\n  // #region Preset\n  "editor.fontSize": 12, // unchanged note\n  // #endregion\n}'
+        )
         (self.shared / "extras.jsonc").write_text('{"window.title":"old"}')
         self.adapter.PRIVATE.parent.mkdir()
         self.adapter.PRIVATE.write_text(
@@ -124,26 +134,24 @@ class VSCodeSyncTests(unittest.TestCase):
                 "company.option",
             ):
                 self.assertNotIn(excluded, text)
-        self.assertIn("// #region Editor appearance", main)
-        self.assertIn(
-            '// Keep this paragraph.\n  "editor.fontSize": 18, // Public inline note', main
-        )
-        self.assertIn("\n\n", main)
-        self.assertIn('// Keep this item.\n    "public.option"', main)
-        self.assertIn("// #region Window appearance", extras)
-        self.assertIn('"window.title": "Fixture title"', extras)
+        self.assertIn("// #region Preset", main)
+        self.assertIn('"editor.fontSize": 18, // unchanged note', main)
+        self.assertNotIn("Keep this paragraph", main)
+        self.assertNotIn("Keep this item", main)
+        self.assertNotIn("Window appearance", extras)
+        self.assertEqual(json5.loads(extras), {"window.title": "Fixture title"})
         self.assertIn("synthetic-secret", private)
         self.assertIn("// Machine-only note", private)
         self.assertIn("// credential-only note", private)
         self.assertEqual(json5.loads(private)["company.option"], "private-identifier")
-        self.assertIn("// Editor shortcut note", shortcuts)
-        self.assertIn('{"key":"ctrl+k", "command":"fixture.public"}', shortcuts)
+        self.assertNotIn("// Editor shortcut note", shortcuts)
+        self.assertEqual(json5.loads(shortcuts), [{"key": "ctrl+k", "command": "fixture.public"}])
         local = self.state / "vscode/keybindings.local.json"
         self.assertIn("// Machine shortcut note", local.read_text())
         self.assertEqual(local.stat().st_mode & 0o777, 0o600)
         redactions = self.state / "vscode/comment-redactions.json"
-        self.assertEqual(redactions.stat().st_mode & 0o777, 0o600)
-        self.assertIn("retired-identifier", json.loads(redactions.read_text()))
+        self.assertFalse(redactions.exists())
+        self.assertNotIn("synthetic-secret", self.adapter.key_file.read_text())
         self.assertEqual(self.adapter.PRIVATE.stat().st_mode & 0o777, 0o600)
         outputs = [*(self.shared.iterdir()), self.adapter.PRIVATE, local]
         saved = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in outputs if p.is_file()}
@@ -152,12 +160,60 @@ class VSCodeSyncTests(unittest.TestCase):
         self.adapter.copy_settings()
         self.assertEqual(len(json5.loads((self.adapter.USER / "keybindings.json").read_text())), 2)
 
-    def test_invalid_redaction_history_does_not_publish_comments(self):
-        redactions = self.state / "vscode/comment-redactions.json"
+    def test_first_copy_remembers_private_names_across_missing_checkout(self):
+        self.adapter.PRIVATE.parent.mkdir()
+        self.adapter.PRIVATE.write_text('{"company.option":"fixture"}')
+        self.adapter.install()
+        self.adapter.PRIVATE.parent.rename(self.root / "offline")
+        self.adapter.sync()
+        public = (self.shared / "settings.jsonc").read_text()
+        self.assertNotIn("company.option", public)
+        self.assertNotIn("fixture", public)
+        fallback = self.state / "vscode/settings.local.jsonc"
+        self.assertEqual(json5.loads(fallback.read_text())["company.option"], "fixture")
+        self.assertEqual(json.loads(self.adapter.key_file.read_text()), ["company.option"])
+
+    def test_local_paths_in_keys_proxy_and_nested_comments_stay_local(self):
+        (self.adapter.USER / "settings.json").write_text(
+            '{"http.proxyStrictSSL":false, "http.proxySupport":"on",'
+            '"yaml.schemas":{"file:///Users/fixture/schema":"example"},'
+            '"editor.option":{"nested": /* app-only note */ true}}'
+        )
+        self.adapter.sync()
+        public = (self.shared / "settings.jsonc").read_text()
+        self.assertNotIn("app-only", public)
+        self.assertEqual(json5.loads(public), {"editor.option": {"nested": True}})
+        self.assertEqual(
+            set(json.loads(self.adapter.key_file.read_text())),
+            {"yaml.schemas", "http.proxyStrictSSL", "http.proxySupport"},
+        )
+
+    def test_failed_install_and_agent_retry_preserve_requested_extensions(self):
+        setup = replace(self.setup, apps=("vscode",), sync={"state": "state", "enabled": True})
+        requested = self.shared / "extensions.txt"
+        requested.write_text("a.extension\nb.extension\n")
+        self.adapter.EXTENSIONS.write_text('[{"identifier":{"id":"a.extension"}}]')
+        with (
+            patch("src.apps.vscode.subprocess.run", side_effect=RuntimeError("failed")),
+            self.assertRaisesRegex(RuntimeError, "failed"),
+        ):
+            apps.sync_apps(setup, "install")
+        with self.assertRaisesRegex(RuntimeError, "Finish ./install"):
+            apps.sync_apps(setup, "sync")
+        self.assertEqual(requested.read_text(), "a.extension\nb.extension\n")
+        self.adapter.EXTENSIONS.write_text(
+            '[{"identifier":{"id":"a.extension"}},{"identifier":{"id":"b.extension"}}]'
+        )
+        apps.sync_apps(setup, "install")
+        apps.sync_apps(setup, "sync")
+        self.assertTrue(self.adapter.marker.exists())
+
+    def test_invalid_private_keys_stop_export(self):
+        redactions = self.adapter.key_file
         redactions.parent.mkdir(parents=True)
         redactions.write_text('{"unexpected":"shape"}')
         before = {p: p.read_bytes() for p in self.shared.iterdir()}
-        with self.assertRaisesRegex(ValueError, "redaction history"):
+        with self.assertRaisesRegex(ValueError, "private key list"):
             self.adapter.sync()
         self.assertEqual(before, {p: p.read_bytes() for p in self.shared.iterdir()})
 
@@ -270,9 +326,6 @@ class VSCodeSyncTests(unittest.TestCase):
         self.adapter.EXTENSIONS.write_text(
             '[{"identifier":{"id":"a.extension"}}, {"identifier":{"id":"b.extension"}}]'
         )
-        # JSONC now follows the source document's formatting and privacy filter.
-        # Capture its first export, then verify that a repeat is unchanged.
-        self.adapter.sync()
         files = [settings, bindings, extensions, self.shared / "extras.jsonc"]
         before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files}
         app = self.snapshot_app()
@@ -346,23 +399,47 @@ class VSCodeSyncTests(unittest.TestCase):
             self.adapter.install()
             copy.assert_called_once()
 
-    def test_watches_app_inputs_only(self):
+    def test_watches_inputs_and_presets(self):
         self.assertIn(self.adapter.USER, self.adapter.WATCH_PATHS)
         self.assertIn(self.adapter.EXTENSIONS, self.adapter.WATCH_PATHS)
-        self.assertNotIn(self.shared, self.adapter.WATCH_PATHS)
-        self.assertNotIn(self.adapter.PRIVATE.parent, self.adapter.WATCH_PATHS)
+        self.assertIn(self.shared, self.adapter.WATCH_PATHS)
+        self.assertIn(self.adapter.PRIVATE, self.adapter.WATCH_PATHS)
 
     def test_yaml_copying_is_independent_of_disabled_daemon(self):
-        (self.root / "config").mkdir()
-        (self.root / "config/setup.yaml").write_text("copy_settings:\n  - vscode\n")
         (self.shared / "settings.jsonc").write_text('{"editor.fontSize":18}')
-        with (
-            patch.object(apps, "STATE", self.state),
-            patch.object(apps, "SYNC", {"enabled": False}),
-            patch.dict(apps.APPLICATIONS, {"vscode": lambda: self.adapter}),
-        ):
-            apps.sync_apps(self.root, (), initialize=("vscode",), register_agent=False)
+        apps.sync_apps(self.setup, "install")
         self.assertEqual(
             json.loads((self.adapter.USER / "settings.json").read_text())["editor.fontSize"], 18
         )
         self.assertTrue((self.state / "vscode/installed").exists())
+
+    def test_late_private_clone_blocks_every_output_until_reconciled(self):
+        self.adapter.install()
+        self.adapter.sync()
+        before = {p: p.read_bytes() for p in self.shared.iterdir()}
+        self.adapter.PRIVATE.parent.mkdir()
+        self.adapter.PRIVATE.write_text('{"company.feature": true}')
+        self.adapter.EXTENSIONS.write_text('[{"identifier":{"id":"fixture.extension"}}]')
+        with self.assertRaisesRegex(RuntimeError, "preset changed"):
+            self.adapter.sync()
+        self.assertEqual(before, {p: p.read_bytes() for p in self.shared.iterdir()})
+        self.assertEqual(json.loads(self.adapter.PRIVATE.read_text()), {"company.feature": True})
+        self.assertIn("company.feature", json.loads(self.adapter.key_file.read_text()))
+        (self.adapter.USER / "settings.json").write_text('{"company.feature": true}')
+        self.adapter.sync()
+        self.assertIn("fixture.extension", (self.shared / "extensions.txt").read_text())
+        self.assertNotIn("company.feature", (self.shared / "settings.jsonc").read_text())
+
+    def test_incoming_shortcuts_block_export_until_native_sync_catches_up(self):
+        self.adapter.sync()
+        target = self.shared / "keybindings.json"
+        target.write_text('[{"key":"ctrl+x","command":"example"}]')
+        (self.adapter.USER / "settings.json").write_text('{"editor.fontSize":16}')
+        with self.assertRaisesRegex(RuntimeError, "preset changed"):
+            self.adapter.sync()
+        self.assertEqual(json5.loads((self.shared / "settings.jsonc").read_text()), {})
+        (self.adapter.USER / "keybindings.json").write_text(target.read_text())
+        self.adapter.sync()
+        self.assertEqual(
+            json5.loads((self.shared / "settings.jsonc").read_text()), {"editor.fontSize": 16}
+        )

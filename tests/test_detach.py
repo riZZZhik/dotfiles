@@ -10,8 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src import cli
+from src import apps, cli
 from src import detach as operation
+from src.config import Setup
 
 
 class DetachTests(unittest.TestCase):
@@ -36,20 +37,15 @@ class DetachTests(unittest.TestCase):
                 }
             )
         )
-        for patcher in (
-            patch.object(Path, "home", return_value=self.home),
-            patch.object(
-                operation, "SYNC", {"agent": str(self.agent), "label": "com.dotfiles.sync"}
-            ),
-            patch.object(operation, "load_catalog", return_value=()),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        self.run = patch.object(operation.subprocess, "run", side_effect=self.launchctl).start()
+        self.setup = Setup(
+            self.root, {}, {"agent": str(self.agent), "label": "com.dotfiles.sync"}, (), ()
+        )
+        patch.object(Path, "home", return_value=self.home).start()
+        self.run = patch.object(apps.subprocess, "run", side_effect=self.launchctl).start()
         self.addCleanup(patch.stopall)
 
     def launchctl(self, command, **kwargs):
-        return SimpleNamespace(returncode=0 if self.agent.exists() else 1)
+        return SimpleNamespace(returncode=0 if self.agent.exists() else 113)
 
     def file_link(self, name=".zshrc"):
         source = self.root / "home" / name
@@ -61,7 +57,7 @@ class DetachTests(unittest.TestCase):
         return source, destination
 
     def detach(self):
-        operation.detach(self.root, self.private)
+        operation.detach(self.setup, self.private)
 
     def test_both_repos_generated_files_directories_and_reruns(self):
         source, target = self.file_link()
@@ -84,17 +80,8 @@ class DetachTests(unittest.TestCase):
         destination = self.home / ".codex/AGENTS.md"
         destination.parent.mkdir()
         destination.symlink_to(settings)
-        stage = SimpleNamespace(
-            configuration=[
-                SimpleNamespace(
-                    source="config/AGENTS.md",
-                    destination=".codex/AGENTS.md",
-                )
-            ]
-        )
-        with patch.object(operation, "load_catalog", return_value=(stage,)):
-            self.detach()
-            self.detach()
+        self.detach()
+        self.detach()
         self.assertFalse(target.is_symlink())
         self.assertEqual(target.read_bytes(), source.read_bytes())
         self.assertFalse(generated.is_symlink())
@@ -186,7 +173,7 @@ class DetachTests(unittest.TestCase):
         _, target = self.file_link()
         with (
             patch.object(
-                operation.subprocess,
+                apps.subprocess,
                 "run",
                 side_effect=[
                     SimpleNamespace(returncode=0),
@@ -208,9 +195,7 @@ class DetachTests(unittest.TestCase):
         _, target = self.file_link()
         self.agent.unlink()
         with (
-            patch.object(
-                operation.subprocess, "run", return_value=SimpleNamespace(returncode=0)
-            ) as run,
+            patch.object(apps.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run,
             self.assertRaisesRegex(RuntimeError, "Cannot verify sync ownership"),
         ):
             self.detach()
@@ -222,12 +207,12 @@ class DetachTests(unittest.TestCase):
         with (
             patch.object(cli.sys, "platform", "darwin"),
             patch.object(cli, "detach") as detach,
-            patch.object(cli, "load_catalog") as catalog,
+            patch.object(cli, "load_setup", return_value=self.setup) as catalog,
             patch.object(cli, "apply") as apply,
             patch.object(cli, "run_shell") as shell,
         ):
             cli.main(["detach"], self.root)
-        detach.assert_called_once_with(self.root)
-        catalog.assert_not_called()
+        detach.assert_called_once_with(self.setup)
+        catalog.assert_called_once_with(self.root)
         apply.assert_not_called()
         shell.assert_not_called()

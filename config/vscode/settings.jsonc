@@ -163,9 +163,6 @@
   "[toml]": {
     "editor.defaultFormatter": "tamasfe.even-better-toml",
   },
-  "yaml.schemas": {
-    "file:///Users/rizhik/.vscode/extensions/atlassian.atlascode-3.4.22/resources/schemas/pipelines-schema.json": "bitbucket-pipelines.yml",
-  },
   // #endregion
 
   // #region Language overrides

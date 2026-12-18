@@ -74,7 +74,6 @@ Actions: ADD, UPD, FIX, REF, DEL
 Don't write in description unless commit descriptions doesn't fit name (like humans would do)"""
 worktree-confirm-before-delete = false
 avatar-overlay-mascot-width-px = 80
-projectlessWorkspaceRoot = "/Users/d.s.barsukov/dev/Codex"
 dock-icon-preference = "space-system"
 
 [desktop.appearanceDarkChromeTheme]

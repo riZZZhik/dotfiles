@@ -1,29 +1,19 @@
-"""Install configured stages, link dotfiles and apply settings."""
+"""Install software, link dotfiles and apply settings."""
 
 from __future__ import annotations
 
 import argparse
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 from . import apps
-from .config import (
-    COPY_NAMES,
-    ROOT,
-    Stage,
-    collect_apps,
-    collect_copy_settings,
-    collect_packages,
-    load,
-    load_catalog,
-    path,
-)
+from .config import CODEX_LINKS, ROOT, Setup, load_setup
 from .detach import detach
+from .links import link, link_home
 
 
 def run_shell(name, *args, **kwargs):
@@ -34,128 +24,71 @@ def run_shell(name, *args, **kwargs):
     )
 
 
-def link(source, destination, *, root=ROOT):
-    if destination.resolve() == source.resolve():
-        return
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.is_symlink():
-        destination.unlink()
-    else:
-        preserve(destination, root=root)
-    destination.symlink_to(source, target_is_directory=source.is_dir())
+def install_macos_packages(packages):
+    def literal(name):
+        # Single-quoted Ruby strings keep package names free of interpolation.
+        return "'" + name.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+    lines = [
+        f"{kind} {literal(name)}"
+        for kind in ("brew", "cask")
+        for name in dict.fromkeys(packages.get(kind, []))
+    ]
+    for name, app_id in packages.get("mas", {}).items():
+        lines.append(f"mas {literal(name)}, id: {app_id}")
+    if lines:
+        with tempfile.NamedTemporaryFile("w", suffix=".Brewfile") as manifest:
+            manifest.write("\n".join(lines) + "\n")
+            manifest.flush()
+            run_shell("packages", manifest.name)
 
 
-def preserve(destination, *, root=ROOT):
-    if destination.exists():
-        directory = root / ".private/backups/links"
-        directory.mkdir(parents=True, exist_ok=True)
-        backup = Path(tempfile.mkdtemp(prefix="backup-", dir=directory)) / destination.name
-        shutil.move(str(destination), backup)
-        print(f"Preserved {destination} at {backup}")
-
-
-def link_home(source, destination, *, root=ROOT, excluded=frozenset(), relative=Path()):
-    if relative.as_posix() in excluded:
-        return
-    if not source.is_dir() or source.is_symlink():
-        link(source, destination, root=root)
-        return
-    if destination.is_symlink():
-        if destination.resolve() == source.resolve():
-            return
-        destination.unlink()
-    elif destination.exists() and not destination.is_dir():
-        preserve(destination, root=root)
-    destination.mkdir(parents=True, exist_ok=True)
-    for entry in source.iterdir():
-        link_home(
-            entry,
-            destination / entry.name,
-            root=root,
-            excluded=excluded,
-            relative=relative / entry.name,
-        )
-
-
-def check_sources(root: Path, stages: tuple[Stage, ...], *, copies):
+def apply(setup: Setup, command="apply"):
+    root, copies = setup.root, setup.copies
+    linux = sys.platform == "linux"
     if "home" in copies and not (root / "home").is_dir():
         raise RuntimeError("Restore the repository home/ directory before applying dotfiles.")
-    for stage in stages:
-        for config in stage.configuration:
-            if not (root / config.source).exists():
-                raise RuntimeError(f"Restore missing selected configuration first: {config.source}")
+    links = {}
+    if "codex" in copies:
+        for name, target in CODEX_LINKS.items():
+            if linux and name == "keybindings.json":
+                continue
+            source = root / "config/codex" / name
+            if not source.is_file():
+                raise RuntimeError(f"Restore missing selected configuration first: {source}")
+            links[source] = Path.home() / target
+    if command == "install":
+        if linux:
+            from .linux import install_packages
 
+            install_packages(setup.packages.get("apt", []), setup.packages.get("release", []))
+        else:
+            install_macos_packages(setup.packages)
 
-def apply(
-    root: Path,
-    stages: tuple[Stage, ...],
-    command="apply",
-):
-    copies = collect_copy_settings(root)
-    preset_stages = []
-    for stage in stages:
-        name = stage.id.removeprefix("setup-")
-        if (name if name in COPY_NAMES else "home") in copies:
-            preset_stages.append(stage)
-    check_sources(root, tuple(preset_stages), copies=copies)
     if "home" in copies:
-        excluded = (
-            frozenset({".config/karabiner", ".config/linearmouse"})
-            if sys.platform == "linux"
-            else frozenset()
-        )
+        excluded = {".config/karabiner", ".config/linearmouse"} if linux else set()
         link_home(root / "home", Path.home(), root=root, excluded=excluded)
-    for stage in stages:
-        print(f"Stage: {stage.title}")
-        if command == "install" and stage.packages:
-            if sys.platform == "linux":
-                from .linux import install_packages
+        run_shell("plugins")
+        if linux:
+            from .linux import set_zsh_default
 
-                install_packages(stage.packages)
-            elif sys.platform == "darwin":
-                selected = collect_packages((stage,))
-                with tempfile.NamedTemporaryFile(mode="w", suffix=".Brewfile") as temporary:
-                    temporary.write("\n".join(p.brew_line() for p in selected) + "\n")
-                    temporary.flush()
-                    run_shell("packages", command, temporary.name)
-        for config in stage.configuration if stage in preset_stages else ():
-            if not config.destination:
-                continue
-            source, destination = root / config.source, Path.home() / config.destination
-            link(source, destination, root=root)
-        for extra in stage.actions:
-            scope = {
-                "shell-plugins": "home",
-                "zsh-default": "home",
-                "sudo-touch-id": "macos",
-                "macos-defaults": "macos",
-                "vscode-associations": "vscode",
-            }[extra]
-            if scope not in copies:
-                continue
-            if extra == "shell-plugins":
-                run_shell("packages", "plugins")
-            elif extra == "zsh-default" and sys.platform == "linux":
-                from .linux import set_zsh_default
+            set_zsh_default()
+    for source, target in links.items():
+        link(source, target, root=root)
 
-                set_zsh_default()
-            elif extra == "sudo-touch-id" and command == "install":
-                touch_id = load("macos")["touch_id"]
-                if touch_id["enabled"]:
-                    run_shell("touch-id", path(touch_id["path"]), path(touch_id["template"]))
-            elif extra == "macos-defaults" and command == "install":
-                macos_preferences()
-            elif extra == "vscode-associations" and command == "install":
-                for association in load("vscode")["file_associations"]:
-                    subprocess.run(shlex.split(association), check=True)
-    initialize = (
-        tuple(name for name in copies if name in apps.APPLICATIONS) if command == "install" else ()
-    )
-    apps.sync_apps(root, collect_apps(root), initialize=initialize)
+    if command == "install" and "macos" in copies and "macos" in setup.settings:
+        settings = setup.settings["macos"]
+        touch_id = settings["touch_id"]
+        if touch_id["enabled"]:
+            run_shell("touch-id", setup.path(touch_id["path"]), setup.path(touch_id["template"]))
+        macos_preferences(settings)
+    if command == "install" and "vscode" in copies:
+        for association in setup.settings.get("vscode", {}).get("file_associations", []):
+            subprocess.run(shlex.split(association), check=True)
+    apps.sync_apps(setup, command)
 
 
-def macos_preferences():
-    settings = load("macos")
+def macos_preferences(settings):
     subprocess.run(["osascript", "-e", 'tell application "System Preferences" to quit'], check=True)
     for command in settings["defaults"]:
         subprocess.run(shlex.split(command), check=True)
@@ -192,12 +125,10 @@ def main(argv=None, root=ROOT):
             parser.error("the source must not contain your home directory")
         destination = home
         if args.destination is not None:
-            from .config import Configuration
-
-            try:
-                destination = home / Configuration("home", args.destination).destination
-            except ValueError as error:
-                parser.error(str(error))
+            relative = Path(args.destination)
+            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+                parser.error("link destination must be a nonempty home-relative path")
+            destination = home / relative
             # Reject a destination parent symlink escaping the user home.
             if not destination.parent.resolve().is_relative_to(home.resolve()):
                 parser.error("link destination must remain inside your home")
@@ -207,7 +138,7 @@ def main(argv=None, root=ROOT):
     if args.source is not None or args.destination is not None:
         parser.error("source and destination are only valid with link")
     if command == "detach":
-        detach(root)
+        detach(load_setup(root))
         return
     if command == "update":
         run_shell("update")
@@ -216,15 +147,11 @@ def main(argv=None, root=ROOT):
     if command == "fork":
         run_shell("fork", cwd=root)
         return
-    stages = load_catalog(root)
+    setup = load_setup(root)
     if command == "sync":
-        apps.sync_apps(
-            root,
-            collect_apps(root),
-            register_agent=False,
-        )
+        apps.sync_apps(setup, "sync")
         return
-    apply(root, stages, command=command)
+    apply(setup, command=command)
     if command == "install":
         run_shell("cleanup")
     print("Dotfiles applied. Review changes, then stage, commit and push them yourself.")

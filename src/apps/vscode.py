@@ -3,42 +3,85 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import json5
 
-from ..config import path
-from .base import STATE, App, write_if_changed
-from .jsonc import Document
+from .base import App, digest, fingerprint, write_if_changed
+from .jsonc import Document, same
 
 
 class VSCode(App):
     NAME = "vscode"
+    DEFAULTS: ClassVar[dict] = {
+        "shared": "config/vscode",
+        "private": "~/.dotfiles_secret/vscode/settings.local.jsonc",
+        "user": "~/Library/Application Support/Code/User",
+        "extensions": "~/.vscode/extensions/extensions.json",
+        "backups": ".private/backups/vscode",
+        "cli": "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+        "extension_timeout_seconds": 600,
+    }
 
-    def __init__(self):
-        super().__init__()
-        self.PRIVATE = path(self.CONFIG["private"])
-        self.USER = path(self.CONFIG["user"])
-        self.EXTENSIONS = path(self.CONFIG["extensions"])
-        self.WATCH_PATHS = (self.USER, self.EXTENSIONS)
+    def __init__(self, setup):
+        super().__init__(setup)
+        self.PRIVATE = self.setup.path(self.CONFIG["private"])
+        self.USER = self.setup.path(self.CONFIG["user"])
+        self.EXTENSIONS = self.setup.path(self.CONFIG["extensions"])
+        self.WATCH_PATHS = (self.USER, self.EXTENSIONS, self.SHARED, self.PRIVATE)
+        self.inputs = (self.USER / "settings.json", self.USER / "keybindings.json", self.EXTENSIONS)
+        self.public = tuple(
+            self.SHARED / name
+            for name in ("settings.jsonc", "extras.jsonc", "keybindings.json", "extensions.txt")
+        )
 
-    def install(self, *, copy_settings: bool = True) -> None:
-        self.install_once(self.copy_settings, configured=not copy_settings)
+        self.local = setup.state / "vscode"
+        self.key_file = self.local / "private-keys.json"
+        self.fallback = self.local / "settings.local.jsonc"
+        self.local_bindings = self.local / "keybindings.local.json"
+
+    def private_keys(self) -> set[str]:
+        keys = set()
+        if self.key_file.exists():
+            saved = json.loads(self.key_file.read_text())
+            if not isinstance(saved, list) or not all(isinstance(k, str) for k in saved):
+                raise ValueError("Invalid VS Code private key list; export stopped.")
+            keys.update(saved)
+        for file in (self.PRIVATE, self.fallback):
+            if file.exists():
+                keys.update(self.read_jsonc(file))
+        return keys
+
+    def remember_keys(self, keys):
+        if keys:
+            write_if_changed(self.key_file, json.dumps(sorted(keys)) + "\n")
 
     def private_file(self) -> Path:
         if self.PRIVATE.parent.is_dir():
             return self.PRIVATE
-        return STATE / "vscode/settings.local.jsonc"
+        return self.fallback
+
+    def snapshot(self):
+        return {
+            str(p): fingerprint(p)
+            for p in (
+                *self.public,
+                self.PRIVATE,
+                self.fallback,
+                self.local_bindings,
+            )
+        }
 
     def copy_settings(self) -> None:
+        before = self.snapshot()
         settings = self.read_jsonc(self.SHARED / "settings.jsonc")
         settings.update(self.read_jsonc(self.SHARED / "extras.jsonc"))
         private_file = self.private_file()
         private = self.read_jsonc(private_file) if private_file.exists() else {}
+        self.remember_keys(self.private_keys())
         settings.update(private)
         settings["settingsSync.ignoredSettings"] = sorted(
             set(settings.get("settingsSync.ignoredSettings", [])) | set(private)
@@ -51,11 +94,11 @@ class VSCode(App):
         self.write(
             self.USER / "settings.json", json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
         )
-        local_bindings = STATE / "vscode/keybindings.local.json"
-        if local_bindings.exists():
+        if self.local_bindings.exists():
             keybindings = (
                 json.dumps(
-                    json5.loads(keybindings) + json5.loads(local_bindings.read_text()), indent=2
+                    json5.loads(keybindings) + json5.loads(self.local_bindings.read_text()),
+                    indent=2,
                 )
                 + "\n"
             )
@@ -63,12 +106,8 @@ class VSCode(App):
             self.USER / "keybindings.json",
             keybindings.replace("${vscodeDir}", self.SHARED.as_uri()),
         )
-        requested = {
-            line.strip().lower()
-            for line in (self.SHARED / "extensions.txt").read_text().splitlines()
-            if line.strip() and not line.lstrip().startswith("#")
-        }
-        code = shutil.which("code") or str(path(self.CONFIG["cli"]))
+        requested = extension_ids(self.SHARED / "extensions.txt")
+        code = shutil.which("code") or str(self.setup.path(self.CONFIG["cli"]))
         for extension in sorted(requested - self.read_installed_extensions()):
             subprocess.run(
                 [code, "--install-extension", extension],
@@ -78,7 +117,15 @@ class VSCode(App):
         if requested - self.read_installed_extensions():
             raise RuntimeError("VS Code extension inventory did not reflect installation.")
 
+        # Remember only what was actually imported, even if a clone arrives during setup.
+        if self.snapshot() != before:
+            raise RuntimeError("VS Code presets changed during installation. Review and retry.")
+        self.record(before)
+
     def sync(self) -> None:
+        inputs = [fingerprint(p) for p in self.inputs]
+        before = self.snapshot()
+        previous = self.previous()
         settings_file = self.USER / "settings.json"
         if not settings_file.exists() or not self.EXTENSIONS.exists():
             raise FileNotFoundError(
@@ -100,115 +147,81 @@ class VSCode(App):
         for item in all_bindings:
             (local_bindings if self.local_data(item) else keybindings).append(item)
         private_file = self.private_file()
-        private = self.read_jsonc(private_file) if private_file.exists() else {}
-        local_keys = {
+        local_keys = self.private_keys()
+        local_keys.update(
             key
             for key, value in settings.items()
-            if key in private
-            or self.sensitive_key(key)
+            if self.sensitive_key(key)
+            or self.local_data(key)
             or self.local_data(value)
-            or key.startswith(("remote.SSH.", "terminal.integrated.env."))
-        }
+            or key.startswith(
+                ("remote.SSH.", "terminal.integrated.env.", "http.proxy", "http.noProxy")
+            )
+        )
         public = {key: value for key, value in settings.items() if key not in local_keys}
         if "settingsSync.ignoredSettings" in public:
             public["settingsSync.ignoredSettings"] = [
                 key for key in public["settingsSync.ignoredSettings"] if key not in local_keys
             ]
-        extras_file = self.SHARED / "extras.jsonc"
-        extras_keys = set(self.read_jsonc(extras_file)) if extras_file.exists() else set()
-        local_settings = {key: settings[key] for key in settings if key in local_keys}
-        private_literals = set(local_keys)
-        redactions_file = STATE / "vscode/comment-redactions.json"
-        if redactions_file.exists():
-            try:
-                history = json.loads(redactions_file.read_text())
-                if not isinstance(history, list) or any(
-                    not isinstance(value, str) or not value for value in history
-                ):
-                    raise ValueError
-                private_literals.update(history)
-            except ValueError:
-                raise ValueError(
-                    "Invalid local comment redaction history; export stopped."
-                ) from None
 
-        def collect_private(value, *, sensitive=False):
-            if isinstance(value, str) and value:
-                # Enum values are not private identifiers ("on" also occurs in #region).
-                if sensitive or value not in {
-                    "on",
-                    "off",
-                    "auto",
-                    "always",
-                    "never",
-                    "default",
-                    "none",
-                    "true",
-                    "false",
-                    "yes",
-                    "no",
-                    "linux",
-                    "windows",
-                    "osx",
-                    "macos",
-                }:
-                    private_literals.add(value)
-            elif isinstance(value, dict):
-                for key, item in value.items():
-                    if key not in {"key", "command", "when", "args"}:
-                        private_literals.add(key)
-                    collect_private(item, sensitive=sensitive or self.sensitive_key(key))
-            elif isinstance(value, list):
-                for item in value:
-                    collect_private(item, sensitive=sensitive)
+        def preset(name, empty):
+            source = self.SHARED / name
+            return Document(source.read_text() if source.exists() else empty)
 
-        collect_private(local_settings)
-        collect_private(local_bindings)
-        collect_private(private)
-
-        def safe_comment(comment):
-            return not (
-                self.sensitive_key(comment)
-                or "credential" in comment.casefold()
-                or self.local_data(comment)
-                or re.search(r"(?:~|file:)?/(?:Users|Volumes|private|opt|home|tmp)/", comment)
-                or any(value in comment for value in private_literals)
-            )
-
-        # Render every split before writing: invalid source must preserve existing exports.
+        # App comments may contain secrets. Only the existing public presets
+        # supply comments to public output, even for nested values.
+        extras = preset("extras.jsonc", "{}")
         exports = {
-            # Persist privacy history before publishing any public output.
-            redactions_file: json.dumps(sorted(private_literals), ensure_ascii=False) + "\n",
-            self.SHARED / "settings.jsonc": settings_document.project(
-                {k: v for k, v in public.items() if k not in extras_keys}, safe_comment
+            self.SHARED / "settings.jsonc": preset("settings.jsonc", "{}").render(
+                {k: v for k, v in public.items() if k not in extras.value}
             ),
-            extras_file: settings_document.project(
-                {k: v for k, v in public.items() if k in extras_keys}, safe_comment
+            self.SHARED / "extras.jsonc": extras.render(
+                {k: v for k, v in public.items() if k in extras.value}
             ),
-            self.SHARED / "keybindings.json": bindings_document.project(keybindings, safe_comment),
+            self.SHARED / "keybindings.json": preset("keybindings.json", "[]").render(keybindings),
         }
-        if local_keys or private_file.exists():
-            exports[private_file] = settings_document.project(local_settings)
-        local_bindings_file = STATE / "vscode/keybindings.local.json"
-        if local_bindings or local_bindings_file.exists():
-            exports[local_bindings_file] = bindings_document.project(local_bindings)
-        for destination, content in exports.items():
-            write_if_changed(destination, content)
+        local_settings = {k: v for k, v in settings.items() if k in local_keys}
+        if local_settings or private_file.exists():
+            exports[private_file] = settings_document.render(local_settings)
+        if local_bindings or self.local_bindings.exists():
+            exports[self.local_bindings] = bindings_document.render(local_bindings)
         extensions_file = self.SHARED / "extensions.txt"
-        exported = (
-            {
-                line.strip().lower()
-                for line in extensions_file.read_text().splitlines()
-                if line.strip() and not line.lstrip().startswith("#")
-            }
-            if extensions_file.exists()
-            else None
-        )
-        if exported != installed:
-            write_if_changed(
-                extensions_file,
-                "# Exported from local VS Code.\n" + "\n".join(sorted(installed)) + "\n",
+        if not extensions_file.exists() or extension_ids(extensions_file) != installed:
+            exports[extensions_file] = (
+                "# Exported from local VS Code.\n" + "\n".join(sorted(installed)) + "\n"
             )
+        else:
+            exports[extensions_file] = extensions_file.read_text()
+
+        self.remember_keys(local_keys)
+        # Compare every output before publishing any part of the split. An older install
+        # without fingerprints must first converge. Adoption may replace public presets.
+        if (
+            self.private_file() != private_file
+            or self.snapshot() != before
+            or inputs != [fingerprint(p) for p in self.inputs]
+        ):
+            raise RuntimeError("VS Code files changed during export. Retry.")
+        for path, content in exports.items():
+            current = before[str(path)]
+            if current == digest(content):
+                continue
+            if not previous and not self.marker.exists():
+                continue
+            if str(path) in previous and current == previous[str(path)]:
+                continue
+            if path == private_file and current and same(self.read_jsonc(path), local_settings):
+                exports[path] = path.read_text()
+                continue
+            raise RuntimeError(
+                f"VS Code preset changed: {path}. Reconcile it with the app before exporting."
+            )
+        for path, content in exports.items():
+            if fingerprint(path) != before[str(path)]:
+                raise RuntimeError("VS Code preset changed while publishing. Retry.")
+            write_if_changed(path, content)
+            before[str(path)] = digest(content)
+        self.record(before)
 
     def read_jsonc(self, file: Path) -> dict[str, Any]:
         try:
@@ -224,3 +237,11 @@ class VSCode(App):
             if self.EXTENSIONS.exists()
             else set()
         )
+
+
+def extension_ids(path):
+    return {
+        line.strip().lower()
+        for line in path.read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }

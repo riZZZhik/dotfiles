@@ -1,2 +1,2 @@
-# Preserve aligned package links and one-line commands.
-config/install.yaml
+# Preserve one-line setup commands.
+config/setup.yaml

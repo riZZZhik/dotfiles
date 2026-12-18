@@ -3,6 +3,7 @@
 import shutil
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,17 +25,34 @@ class LinuxTests(unittest.TestCase):
         self.addCleanup(platform.stop)
 
     def test_linux_selection_has_cli_packages_and_no_desktop_settings(self):
-        stages = config.load_catalog(ROOT)
-        self.assertEqual(
-            [s.id for s in stages], ["setup-terminal", "setup-development", "setup-codex"]
-        )
-        self.assertEqual(config.collect_copy_settings(ROOT), ("home", "codex"))
-        self.assertEqual(config.collect_apps(ROOT), ("codex",))
-        self.assertEqual({p.kind for p in config.collect_packages(stages)}, {"apt", "release"})
-        self.assertIn(config.Package("apt", "glab"), config.collect_packages(stages))
-        self.assertEqual(
-            [c.destination for s in stages for c in s.configuration], [".codex/AGENTS.md"]
-        )
+        setup = config.load_setup(ROOT)
+        self.assertEqual(setup.copies, ("home", "codex"))
+        self.assertEqual(setup.apps, ("codex",))
+        packages = setup.packages
+        self.assertIn("glab", packages["apt"])
+        with (
+            patch.object(linux.platform, "freedesktop_os_release", return_value={"ID": "ubuntu"}),
+            patch.object(linux, "privileged") as apt,
+            patch.object(linux, "install_release") as release,
+            patch.object(Path, "home", return_value=self.home),
+            patch.object(linux.shutil, "which", return_value=None),
+        ):
+            with patch.object(apps, "sync_apps"):
+                cli.apply(replace(setup, copies=()), "install")
+            apt.assert_called_once_with("apt-get", "install", "-y", *packages["apt"])
+            self.assertEqual(
+                [x.args[0] for x in release.call_args_list],
+                packages["release"],
+            )
+
+    def test_bad_ubuntu_selection_fails_before_apt(self):
+        with (
+            patch.object(linux.platform, "freedesktop_os_release", return_value={"ID": "ubuntu"}),
+            patch.object(linux, "privileged") as run,
+        ):
+            with self.assertRaises(ValueError):
+                linux.install_packages(["git"], ["unknown"])
+            run.assert_not_called()
 
     def test_apply_preserves_existing_files_and_skips_mac_home_and_daemon(self):
         root = self.base / "repo"
@@ -51,26 +69,25 @@ class LinuxTests(unittest.TestCase):
             patch.object(cli, "run_shell"),
             patch.object(linux, "set_zsh_default") as default_shell,
         ):
-            cli.apply(root, config.load_catalog(root))
+            cli.apply(config.load_setup(root))
             backups = list((root / ".private/backups/links").glob("*/.zshrc"))
             self.assertEqual([p.read_text() for p in backups], ["original shell\n"])
             self.assertTrue(original.is_symlink())
             self.assertFalse((self.home / ".config/karabiner").exists())
             self.assertFalse((self.home / ".config/linearmouse").exists())
-            cli.apply(root, config.load_catalog(root))
+            cli.apply(config.load_setup(root))
             self.assertEqual(backups, list((root / ".private/backups/links").glob("*/.zshrc")))
         self.assertTrue(default_shell.called)
         with patch.object(apps.subprocess, "run") as run:
-            apps.install_agent(ROOT, ("codex",))
+            apps.install_agent(config.load_setup(ROOT))
         run.assert_not_called()
 
     def test_disabling_home_presets_preserves_the_login_shell(self):
         with (
-            patch.object(cli, "collect_copy_settings", return_value=()),
             patch.object(apps, "sync_apps"),
             patch.object(linux, "set_zsh_default") as default_shell,
         ):
-            cli.apply(ROOT, config.load_catalog(ROOT))
+            cli.apply(replace(config.load_setup(ROOT), copies=()))
         default_shell.assert_not_called()
 
     def test_explicit_private_file_destination_and_home_escape(self):
@@ -97,11 +114,11 @@ class LinuxTests(unittest.TestCase):
         target.symlink_to(overlay / target.name)
         with (
             patch.object(Path, "home", return_value=self.home),
-            patch.object(operation, "load_catalog", return_value=()),
-            patch.object(operation.subprocess, "run") as run,
+            patch.object(apps.subprocess, "run") as run,
         ):
-            operation.detach(public)
-            operation.detach(public)
+            setup = replace(config.load_setup(ROOT), root=public)
+            operation.detach(setup)
+            operation.detach(setup)
         run.assert_not_called()
         self.assertFalse(target.is_symlink())
         self.assertEqual(target.read_text(), "# local helper\n")

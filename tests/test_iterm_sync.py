@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.apps.iterm import ITerm
+from src.config import Setup
 
 
 class ITermSyncTests(unittest.TestCase):
@@ -20,39 +21,22 @@ class ITermSyncTests(unittest.TestCase):
         self.shared = self.root / "shared"
         self.shared.mkdir()
         self.state = self.root / "state"
-        mock = patch("src.apps.base.STATE", self.state)
-        mock.start()
-        self.addCleanup(mock.stop)
-        mock = patch("src.apps.iterm.STATE", self.state)
-        mock.start()
-        self.addCleanup(mock.stop)
         settings = {
             "shared": str(self.shared),
             "backups": str(self.root / "backups"),
             "domain": "fixture.iterm",
             "process": "fixture-iterm",
-            "destination": str(self.root / "native/dynamic.json"),
-            "theme_library": "https://example.invalid/",
-            "theme_timeout_seconds": 1,
-            "theme_cache": "unused",
+            "profiles": "native",
         }
-        with patch("src.apps.base.load", return_value=settings):
-            self.adapter = ITerm()
+        self.adapter = ITerm(Setup(self.root, {"iterm": settings}, {"state": "state"}, (), ()))
         self.template = {
-            "Theme": "Fixture",
-            "Global": {"TabViewType": 0},
-            "Profile": {"Normal Font": "Fixture 12", "Transparency": 0.1},
-            "Hotkey": {
-                "Has Hotkey": True,
-                "Keyboard Map": {"shortcut": {"Action": 27, "Text": "$PROFILE_GUID"}},
-            },
-            "Remote": {
-                "Name": "Remote",
-                "Guid": "shared-remote",
-                "Has Hotkey": False,
-                "Bound Hosts": ["&ssh*"],
-            },
+            "Preferences": {
+                "New Bookmarks": [
+                    {"Guid": "profile-1", "Name": "Private host", "Normal Font": "Fixture 12"}
+                ]
+            }
         }
+        self.dynamic = self.adapter.profiles / "dynamic.json"
         (self.shared / "settings.json").write_text(json.dumps(self.template))
         self.native = {
             "Default Bookmark Guid": "local-guid",
@@ -79,14 +63,17 @@ class ITermSyncTests(unittest.TestCase):
         mock = patch.object(
             self.adapter,
             "read_preferences",
-            side_effect=lambda: (deepcopy(self.native), plistlib.dumps(self.native)),
+            side_effect=lambda: (
+                deepcopy(self.native),
+                plistlib.dumps(self.native, fmt=plistlib.FMT_BINARY),
+            ),
         )
         mock.start()
         self.addCleanup(mock.stop)
 
     def test_export_is_read_only_to_app_and_keeps_ids_paths_commands_private(self):
-        self.adapter.DESTINATION.parent.mkdir()
-        self.adapter.DESTINATION.write_text(
+        self.dynamic.parent.mkdir()
+        self.dynamic.write_text(
             json.dumps(
                 {
                     "Profiles": [
@@ -102,12 +89,12 @@ class ITermSyncTests(unittest.TestCase):
                 }
             )
         )
-        before = self.adapter.DESTINATION.read_bytes()
+        before = self.dynamic.read_bytes()
         native = deepcopy(self.native)
         with patch("src.apps.iterm.subprocess.run") as run:
             self.adapter.sync()
             run.assert_not_called()
-        self.assertEqual(before, self.adapter.DESTINATION.read_bytes())
+        self.assertEqual(before, self.dynamic.read_bytes())
         self.assertEqual(native, self.native)
         exported = json.loads((self.shared / "settings.json").read_text())["Preferences"]
         self.assertEqual(exported["TabViewType"], 2)
@@ -115,10 +102,7 @@ class ITermSyncTests(unittest.TestCase):
         self.assertEqual(profile["Normal Font"], "Fixture 14")
         self.assertEqual(profile["Keyboard Map"]["shortcut"]["Text"], "profile-1")
         self.assertEqual(profile["Guid"], "profile-1")
-        with patch.object(self.adapter, "load_theme") as load:
-            imported, dynamic = self.adapter.build_preferences(self.native)
-            load.assert_not_called()
-        self.assertIsNone(dynamic)
+        imported = self.adapter.merged(self.native, exported, {})[0]
         self.assertEqual(
             imported["New Bookmarks"][0]["Background Color"], profile["Background Color"]
         )
@@ -188,7 +172,7 @@ class ITermSyncTests(unittest.TestCase):
         receiver = deepcopy(native)
         receiver["NoSyncRecordedVariables"] = {"hostname": "another-fixture"}
         receiver["New Bookmarks"][0].update({"Screen": 1, "Space": 2})
-        restored, _ = self.adapter.build_preferences(receiver)
+        restored = self.adapter.merged(receiver, exported, {})[0]
         self.assertEqual(restored["NoSyncRecordedVariables"], receiver["NoSyncRecordedVariables"])
         self.assertEqual(restored["New Bookmarks"][0]["Screen"], 1)
         self.assertEqual(restored["New Bookmarks"][0]["Space"], 2)
@@ -223,12 +207,10 @@ class ITermSyncTests(unittest.TestCase):
                 return SimpleNamespace(returncode=1)
             self.assertEqual(args[:2], ["defaults", "import"])
             imported.append(plistlib.loads(Path(args[-1]).read_bytes()))
+            self.native = imported[-1]
             return SimpleNamespace(returncode=0)
 
-        with (
-            patch("src.apps.iterm.subprocess.run", side_effect=run),
-            patch.object(self.adapter, "load_theme", return_value={}),
-        ):
+        with patch("src.apps.iterm.subprocess.run", side_effect=run):
             self.adapter.install()
         self.assertEqual(len(imported), 1)
         profile = imported[0]["New Bookmarks"][0]
@@ -236,11 +218,11 @@ class ITermSyncTests(unittest.TestCase):
         self.assertEqual(profile["Command"], "ssh private-host")
         self.assertEqual(profile["Normal Font"], "Fixture 12")
         self.assertTrue((self.state / "iterm/installed").exists())
-        before = self.adapter.DESTINATION.read_bytes()
+        self.assertFalse(self.dynamic.exists())
         with patch.object(self.adapter, "copy_settings") as copy:
             self.adapter.install()
             copy.assert_not_called()
-        self.assertEqual(before, self.adapter.DESTINATION.read_bytes())
+        self.assertFalse(self.dynamic.exists())
 
     def test_running_app_blocks_initial_copy_without_writing_or_marking_complete(self):
         with (
@@ -248,12 +230,12 @@ class ITermSyncTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "Quit iTerm normally"),
         ):
             self.adapter.install()
-        self.assertFalse(self.adapter.DESTINATION.exists())
+        self.assertFalse(self.dynamic.exists())
         self.assertFalse(self.state.exists())
 
     def test_generated_profile_does_not_skip_first_copy_without_marker(self):
-        self.adapter.DESTINATION.parent.mkdir()
-        self.adapter.DESTINATION.write_text('{"Profiles":[]}')
+        self.dynamic.parent.mkdir()
+        self.dynamic.write_text('{"Profiles":[]}')
         with patch.object(self.adapter, "copy_settings") as copy:
             self.adapter.install()
             copy.assert_called_once_with()
@@ -278,13 +260,13 @@ class ITermSyncTests(unittest.TestCase):
         self.adapter.sync()
         settings = json.loads((self.shared / "settings.json").read_text())
         self.assertFalse(settings["Preferences"]["New Bookmarks"][0]["Has Hotkey"])
-        with patch.object(self.adapter, "load_theme", return_value={}):
-            native, _ = self.adapter.build_preferences(self.native)
+        native = self.adapter.merged(self.native, settings["Preferences"], {})[0]
         self.assertEqual(len(native["New Bookmarks"]), 1)
 
-    def test_watches_native_inputs_only(self):
+    def test_watches_native_and_shared_inputs(self):
         self.assertEqual(
-            self.adapter.WATCH_PATHS, (self.adapter.PREFERENCES, self.adapter.DESTINATION.parent)
+            self.adapter.WATCH_PATHS,
+            (self.adapter.PREFERENCES, self.dynamic.parent, self.adapter.preset),
         )
         self.assertNotIn(self.shared, self.adapter.WATCH_PATHS)
 
@@ -299,3 +281,204 @@ class ITermSyncTests(unittest.TestCase):
         public = (self.shared / "settings.json").read_text()
         self.assertNotIn("PrefsCustomFolder", public)
         self.assertNotIn("/Users/fixture", public)
+
+    def import_native(self, args, **kwargs):
+        if args[0] == "pgrep":
+            return SimpleNamespace(returncode=1)
+        self.assertEqual(args[:2], ["defaults", "import"])
+        self.native = plistlib.loads(Path(args[-1]).read_bytes())
+
+    def pull(self, key, value):
+        data = json.loads(self.adapter.preset.read_text())
+        data["Preferences"][key] = value
+        self.adapter.preset.write_text(json.dumps(data))
+        return self.adapter.preset.read_bytes()
+
+    def test_pull_waits_for_closed_apply_and_verified_backup(self):
+        self.adapter.sync()
+        pulled = self.pull("TabViewType", 4)
+        with self.assertRaisesRegex(RuntimeError, "install apply"):
+            self.adapter.sync()
+        with (
+            patch("src.apps.iterm.subprocess.run", return_value=SimpleNamespace(returncode=0)),
+            self.assertRaisesRegex(RuntimeError, "Quit iTerm"),
+        ):
+            self.adapter.apply()
+        self.assertEqual(self.adapter.preset.read_bytes(), pulled)
+        original = deepcopy(self.native)
+        with patch("src.apps.iterm.subprocess.run", side_effect=self.import_native):
+            self.adapter.apply()
+        self.assertEqual(self.native, {**original, "TabViewType": 4})
+        (backup,) = self.adapter.BACKUPS.iterdir()
+        self.assertEqual(plistlib.loads(backup.read_bytes()), original)
+        self.adapter.sync()
+        self.assertEqual(self.adapter.preset.read_bytes(), pulled)
+
+    def test_two_sided_edits_require_agreement(self):
+        self.adapter.sync()
+        self.native["TabViewType"] = 3
+        pulled = self.pull("TabViewType", 4)
+        with patch("src.apps.iterm.subprocess.run") as run:
+            for operation in (self.adapter.sync, self.adapter.apply):
+                with self.assertRaisesRegex(RuntimeError, "conflict"):
+                    operation()
+            self.assertEqual(self.adapter.preset.read_bytes(), pulled)
+            self.native["TabViewType"] = 4
+            self.adapter.sync()
+            run.assert_not_called()
+        self.native["TabViewType"] = 5
+        self.adapter.sync()
+        self.assertEqual(
+            json.loads(self.adapter.preset.read_text())["Preferences"]["TabViewType"], 5
+        )
+
+    def test_ids_survive_reordering_and_renames(self):
+        self.native["New Bookmarks"].append({"Name": "Two", "Guid": "second"})
+        self.adapter.sync()
+        self.native["New Bookmarks"].reverse()
+        self.native["New Bookmarks"][1]["Name"] = "Renamed"
+        self.adapter.sync()
+        saved = json.loads(self.adapter.preset.read_text())["Preferences"]
+        self.assertEqual([p["Guid"] for p in saved["New Bookmarks"]], ["profile-2", "profile-1"])
+        saved["New Bookmarks"][1]["Name"] = "Changed elsewhere"
+        self.pull("New Bookmarks", saved["New Bookmarks"])
+        with patch("src.apps.iterm.subprocess.run", side_effect=self.import_native):
+            self.adapter.apply()
+        self.assertEqual(self.native["New Bookmarks"][1]["Command"], "ssh private-host")
+        self.assertEqual(self.native["New Bookmarks"][1]["Name"], "Changed elsewhere")
+
+    def test_dynamic_profile_round_trip_stays_file_owned(self):
+        self.dynamic.parent.mkdir()
+        self.dynamic.write_text(
+            json.dumps({"Profiles": [{"Guid": "remote", "Name": "Remote", "Command": "local"}]})
+        )
+        self.adapter.sync()
+        self.pull("TabViewType", 4)
+        with patch("src.apps.iterm.subprocess.run", side_effect=self.import_native):
+            self.adapter.apply()
+        self.assertEqual(len(self.native["New Bookmarks"]), 1)
+        self.assertIn("local", self.dynamic.read_text())
+        self.assertNotIn("Command", self.adapter.preset.read_text())
+
+    def test_real_preset_survives_fresh_import_and_export(self):
+        preset = Path(__file__).resolve().parents[1] / "config/iterm2/settings.json"
+        if not preset.exists():
+            self.skipTest("Preset omitted")
+        data = json.loads(preset.read_text())
+        self.adapter.preset.write_bytes(preset.read_bytes())
+        self.native = {
+            "New Bookmarks": [
+                {"Guid": "own", "Name": data["Preferences"]["New Bookmarks"][0]["Name"]}
+            ]
+        }
+        with patch("src.apps.iterm.subprocess.run", side_effect=self.import_native):
+            self.adapter.install()
+        self.adapter.sync()
+        self.assertEqual(json.loads(self.adapter.preset.read_text()), data)
+
+    def test_incoming_private_field_or_failed_verification_preserves_baseline(self):
+        self.adapter.sync()
+        before = self.adapter.fingerprints.read_bytes()
+        self.pull("Command", "not portable")
+        with patch(
+            "src.apps.iterm.subprocess.run", return_value=SimpleNamespace(returncode=1)
+        ) as run:
+            with self.assertRaisesRegex(ValueError, "Private fields"):
+                self.adapter.apply()
+            self.assertTrue(all(c.args[0][0] == "pgrep" for c in run.call_args_list))
+            self.pull("TabViewType", 4)
+            data = json.loads(self.adapter.preset.read_text())
+            del data["Preferences"]["Command"]
+            self.adapter.preset.write_text(json.dumps(data))
+            with self.assertRaisesRegex(RuntimeError, "round-trip"):
+                self.adapter.apply()
+        self.assertEqual(self.adapter.fingerprints.read_bytes(), before)
+
+    def test_pull_updates_dynamic_file_without_copying_local_commands(self):
+        self.dynamic.parent.mkdir()
+        self.dynamic.write_text(
+            json.dumps(
+                {
+                    "Profiles": [
+                        {
+                            "Guid": "remote",
+                            "Name": "Remote",
+                            "Command": "local",
+                            "Normal Font": "Old",
+                        }
+                    ]
+                }
+            )
+        )
+        self.adapter.sync()
+        data = json.loads(self.adapter.preset.read_text())["Preferences"]
+        data["New Bookmarks"][1]["Normal Font"] = "New"
+        self.pull("New Bookmarks", data["New Bookmarks"])
+        with patch("src.apps.iterm.subprocess.run", side_effect=self.import_native):
+            self.adapter.apply()
+        self.assertEqual(len(self.native["New Bookmarks"]), 1)
+        profile = json.loads(self.dynamic.read_text())["Profiles"][0]
+        self.assertEqual(profile["Command"], "local")
+        self.assertEqual(profile["Normal Font"], "New")
+        self.assertTrue(list(self.adapter.BACKUPS.glob("dynamic-*.json")))
+        self.assertNotIn("Command", self.adapter.preset.read_text())
+
+    def test_import_of_multiple_dynamic_profiles_ignores_filename_order(self):
+        profiles = self.template["Preferences"]["New Bookmarks"]
+        for number in [2, 3]:
+            profiles.append(
+                {
+                    "Guid": f"profile-{number}",
+                    "Name": f"dynamic {number}",
+                    "Is Dynamic Profile": True,
+                }
+            )
+        self.adapter.preset.write_text(json.dumps(self.template))
+        with (
+            patch("src.apps.iterm.subprocess.run", side_effect=self.import_native),
+            patch("src.apps.iterm.uuid.uuid4", side_effect=["Z", "A"]),
+        ):
+            self.adapter.install()
+        self.assertEqual(len(self.native["New Bookmarks"]), 1)
+        self.adapter.sync()
+        data = json.loads(self.adapter.preset.read_text())
+        self.assertEqual(
+            {p["Name"]: p["Guid"] for p in data["Preferences"]["New Bookmarks"]},
+            {p["Name"]: p["Guid"] for p in profiles},
+        )
+
+    def test_sparse_dynamic_file_keeps_inherited_native_values(self):
+        self.dynamic.parent.mkdir()
+        source = {
+            "Guid": "remote",
+            "Name": "Remote",
+            "Command": "local",
+            "Transparency": 0.200000003,
+            "Columns": 100,
+            "Rows": 21,
+        }
+        self.dynamic.write_text(json.dumps({"Profiles": [source]}))
+        self.native["New Bookmarks"].append(
+            {
+                "Guid": "remote",
+                "Name": "Remote",
+                "Is Dynamic Profile": True,
+                "Normal Font": "Inherited",
+                "Rows": 20,
+                "Transparency": 0.2,
+            }
+        )
+        self.adapter.sync()
+        data = json.loads(self.adapter.preset.read_text())["Preferences"]
+        self.assertEqual(data["New Bookmarks"][1]["Normal Font"], "Inherited")
+        self.assertEqual(data["New Bookmarks"][1]["Columns"], 100)
+        self.assertEqual(data["New Bookmarks"][1]["Rows"], 21)
+        self.assertEqual(data["New Bookmarks"][1]["Transparency"], 0.2)
+        data["New Bookmarks"][1]["Rows"] = 30
+        self.pull("New Bookmarks", data["New Bookmarks"])
+        with patch("src.apps.iterm.subprocess.run", side_effect=self.import_native):
+            self.adapter.apply()
+        self.assertEqual(json.loads(self.dynamic.read_text())["Profiles"], [{**source, "Rows": 30}])
+        self.assertEqual(len(self.native["New Bookmarks"]), 2)
+        self.assertTrue(self.native["New Bookmarks"][1]["Is Dynamic Profile"])
+        self.assertEqual(self.native["New Bookmarks"][1]["Rows"], 30)

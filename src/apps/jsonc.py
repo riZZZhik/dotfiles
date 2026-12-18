@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -135,123 +134,84 @@ class Document:
                 "Invalid JSONC document; existing exports were not replaced."
             ) from None
 
-    def project(
-        self, selected: dict | list, safe_comment: Callable[[str], bool] | None = None
-    ) -> str:
-        """Keep an ordered subset; excluded entries take their comments with them."""
-        if type(selected) is not type(self.value):
-            raise ValueError("JSONC projection must retain the container type.")
-        kept = []
-        index = 0
-        for entry in self.entries:
-            if isinstance(selected, dict):
-                if entry.key not in selected:
-                    continue
-                value = selected[entry.key]
-            else:
-                if index == len(selected) or entry.value != selected[index]:
-                    continue
-                value = selected[index]
-                index += 1
-            kept.append((entry, value))
-        if len(kept) != len(selected):
-            raise ValueError("JSONC projection must be a subset in source order.")
-
-        def clean(source: str, *, orphan: bool = False, regions: bool = False) -> str:
-            if regions:
-                source = _REGION_LINE.sub("", source)
-            allowed_regions: list[bool] = []
-
-            def replace(match: re.Match) -> str:
-                comment = match.group("comment")
-                if comment is None:
-                    return match.group()
-                if regions and _REGION.fullmatch(comment):
-                    return ""
-                if safe_comment is None:
-                    return comment
-                directive = _REGION.fullmatch(comment)
-                if directive is not None:
-                    if not directive.group(1):
-                        allowed_regions.append(not orphan and safe_comment(comment))
-                        allowed = allowed_regions[-1]
-                    else:
-                        allowed = allowed_regions.pop() if allowed_regions else not orphan
-                    if allowed:
-                        return comment if safe_comment(comment) else "// #endregion"
-                    return ""
-                if not orphan and safe_comment(comment):
-                    return comment
-                # Keep line structure and token separation when removing a comment.
-                return " " + "".join(re.findall(r"\r\n|\r|\n", comment))
-
-            return _TOKENS.sub(replace, source)
-
-        if selected == self.value and (
-            safe_comment is None
-            or all(
-                safe_comment(m.group()) for m in _TOKENS.finditer(self.text) if m.group("comment")
-            )
-        ):
+    def render(self, values: dict | list) -> str:
+        """Reuse only comments and formatting from this document."""
+        if type(values) is not type(self.value):
+            raise ValueError("JSONC output must retain the container type.")
+        if same(values, self.value):
             return self.text
-        split = len(kept) != len(self.entries)
-        parts = [clean(self.text[: self.start], orphan=split), self.opening]
-        active: tuple[_Region, ...] = ()
 
-        def closing(region: _Region) -> str:
-            if safe_comment is None or safe_comment(region.closing):
-                return region.closing
-            return "// #endregion"
+        # Object keys keep preset order. Keybindings must follow the app's
+        # order because later bindings can override earlier ones.
+        entries = []
+        if isinstance(values, dict):
+            for entry in self.entries:
+                if entry.key in values:
+                    entries.append((entry, entry.key, values[entry.key]))
+            entries.extend((None, k, v) for k, v in values.items() if k not in self.value)
+        else:
+            remaining = list(self.entries)
+            for value in values:
+                match = next((e for e in remaining if same(e.value, value)), None)
+                if match is not None:
+                    remaining.remove(match)
+                entries.append((match, None, value))
 
-        for index, (entry, value) in enumerate(kept):
-            scopes = tuple(
-                region
-                for region in entry.regions
-                if safe_comment is None or safe_comment(region.opening)
-            )
+        parts = [self.text[: self.start], self.opening]
+        active = ()
+        indent = "  "
+        for index, (entry, key, value) in enumerate(entries):
+            scopes = entry.regions if entry else ()
             shared = 0
             while shared < min(len(active), len(scopes)) and active[shared] is scopes[shared]:
                 shared += 1
-            indentation = re.search(r"[ \t]*$", entry.leading)
-            assert indentation is not None
-            indent = indentation.group()
             for region in reversed(active[shared:]):
-                parts.append(self.newline + indent + closing(region))
-            leading = clean(entry.leading, regions=True)
-            gap = re.match(r"\s*", leading)
-            assert gap is not None
-            parts.append(leading[: gap.end()])
+                parts.append(self.newline + indent + region.closing)
+            leading = _REGION_LINE.sub("", entry.leading) if entry else self.newline + "  "
+            indent = re.search(r"[ \t]*$", leading).group()
+            gap = re.match(r"\s*", leading).end()
+            if active != scopes and not gap:
+                parts.append(self.newline)
+            parts.append(leading[:gap])
             for region in scopes[shared:]:
                 parts.append(region.opening + self.newline + indent)
-            parts.append(leading[gap.end() :])
+            parts.append(leading[gap:])
             active = scopes
-            if value == entry.value:
-                body = clean(entry.source)
-            elif isinstance(value, (dict, list)):
-                body = Document(entry.source).project(value, safe_comment)
+            if entry:
+                parts.append(entry.head)
+            elif key is not None:
+                parts.append(json.dumps(key, ensure_ascii=False) + ": ")
+            if entry and same(entry.value, value):
+                body = entry.source
+            elif entry and isinstance(value, (dict, list)) and type(value) is type(entry.value):
+                body = Document(entry.source).render(value)
             else:
                 body = json.dumps(value, ensure_ascii=False)
-            tail = entry.tail
-            if index == len(kept) - 1 and not self.trailing_comma and entry.comma is not None:
-                tail = tail[: entry.comma] + tail[entry.comma + 1 :]
-            parts.extend((clean(entry.head), body, clean(tail, regions=True)))
+            parts.append(body)
+            tail = entry.tail if entry else ""
+            comma = entry.comma if entry else None
+            if index < len(entries) - 1 or self.trailing_comma:
+                if comma is None:
+                    tail = "," + tail
+            elif comma is not None:
+                tail = tail[:comma] + tail[comma + 1 :]
+            parts.append(_REGION_LINE.sub("", tail))
         for region in reversed(active):
-            parts.append(self.newline + indent + closing(region))
-        footer = clean(self.footer, orphan=split, regions=True)
-        if not re.search(r"\r|\n", footer) and re.search(r"\r|\n", self.text):
+            parts.append(self.newline + indent + region.closing)
+        footer = _REGION_LINE.sub("", self.footer)
+        if not re.search(r"\r|\n", footer) and (active or self.newline in "".join(parts)):
             footer = self.newline + footer
-        parts.extend(
-            (
-                footer,
-                self.closing,
-                clean(self.text[self.end :], orphan=split),
-            )
-        )
+        parts.extend((footer, self.closing, self.text[self.end :]))
         result = "".join(parts)
         try:
-            valid = json5.loads(result, allow_duplicate_keys=False) == selected
+            valid = same(json5.loads(result, allow_duplicate_keys=False), values)
         except ValueError:
             valid = False
         if not valid:
-            raise ValueError("JSONC projection changed values; existing exports were not replaced.")
+            raise ValueError("JSONC rendering changed values; existing exports were not replaced.")
         return result
+
+
+def same(left, right):
+    # JSON booleans and numbers compare equal in Python.
+    return left == right and json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)

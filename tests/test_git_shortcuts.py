@@ -9,7 +9,7 @@ SOURCE = Path(__file__).resolve().parents[1]
 
 
 class GitShortcutTests(unittest.TestCase):
-    def test_gud_refuses_unmerged_branch_and_deletes_merged_branch(self):
+    def test_gud_deletes_branch_after_squash_merge(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             remote, checkout = root / "remote.git", root / "checkout"
@@ -30,7 +30,11 @@ class GitShortcutTests(unittest.TestCase):
             git("switch", "-c", "feature", cwd=checkout)
             (checkout / "file").write_text("unmerged\n")
             git("commit", "-am", "unmerged", cwd=checkout)
-            tip = git("rev-parse", "feature", cwd=checkout)
+            git("switch", "main", cwd=checkout)
+            git("merge", "--squash", "feature", cwd=checkout)
+            git("commit", "-m", "squash", cwd=checkout)
+            git("push", "origin", "main", cwd=checkout)
+            git("switch", "feature", cwd=checkout)
             script = '_exists() { return 1; }; source "$1"; gud'
 
             def gud():
@@ -43,11 +47,6 @@ class GitShortcutTests(unittest.TestCase):
                 )
 
             result = gud()
-            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(git("rev-parse", "feature", cwd=checkout), tip)
             self.assertEqual(git("branch", "--show-current", cwd=checkout).strip(), "main")
-            git("merge", "--ff-only", "feature", cwd=checkout)
-            git("switch", "feature", cwd=checkout)
-            result = gud()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(git("branch", "--list", "feature", cwd=checkout), "")

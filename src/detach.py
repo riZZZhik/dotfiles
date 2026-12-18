@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import os
-import plistlib
 import shutil
 import stat
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
-from .apps.base import SYNC
-from .config import load_catalog, path
+from .apps import install_agent
+from .config import CODEX_LINKS, Setup
 
 
 def owned(target: Path, roots: tuple[Path, ...]) -> bool:
@@ -27,8 +24,8 @@ def owned(target: Path, roots: tuple[Path, ...]) -> bool:
     )
 
 
-def links(root: Path, private: Path, home: Path) -> list[Path]:
-    roots = (root.resolve(), private.resolve())
+def links(setup: Setup, private: Path, home: Path) -> list[Path]:
+    roots = (setup.root.resolve(), private.resolve())
     found = set()
 
     def visit(destination, scan=False):
@@ -48,10 +45,8 @@ def links(root: Path, private: Path, home: Path) -> list[Path]:
         for name in names:
             entry = source / name
             visit(home / name, entry.is_dir() and not entry.is_symlink())
-    for stage in load_catalog(root):
-        for configuration in stage.configuration:
-            if configuration.destination:
-                visit(home / configuration.destination)
+    for destination in CODEX_LINKS.values():
+        visit(home / destination)
     return sorted(found)
 
 
@@ -130,11 +125,11 @@ def replace_link(link: Path, roots: tuple[Path, ...]) -> None:
             os.replace(payload, link)
 
 
-def detach(root: Path, private: Path | None = None) -> None:
+def detach(setup: Setup, private: Path | None = None) -> None:
     home = Path.home()
     private = home / ".dotfiles_secret" if private is None else private
-    roots = (root.resolve(), private.resolve())
-    candidates = links(root, private, home)
+    roots = (setup.root.resolve(), private.resolve())
+    candidates = links(setup, private, home)
     errors = []
     for link in candidates:
         try:
@@ -142,33 +137,10 @@ def detach(root: Path, private: Path | None = None) -> None:
                 pass
         except (OSError, ValueError, RuntimeError) as error:
             errors.append(f"{link}: {error}")
-    agent = path(SYNC["agent"])
-    original = agent.read_bytes() if sys.platform == "darwin" and agent.exists() else None
-    if original is not None:
-        document = plistlib.loads(original)
-        if (
-            document.get("Label") != SYNC["label"]
-            or Path(document.get("WorkingDirectory", "")).resolve() != root.resolve()
-        ):
-            errors.append(f"Refusing to remove an unrelated LaunchAgent: {agent}")
     if errors:
         raise RuntimeError("Detach preflight failed; nothing changed:\n" + "\n".join(errors))
 
-    if (
-        sys.platform == "darwin"
-        and (agent.read_bytes() if agent.exists() else None) != original
-    ):
-        raise RuntimeError("LaunchAgent changed during preflight; retry.")
-    service = f"gui/{os.getuid()}/{SYNC['label']}"
-    if sys.platform == "darwin":
-        loaded = subprocess.run(
-            ["launchctl", "print", service], capture_output=True, check=False
-        )
-        if loaded.returncode == 0:
-            if original is None:
-                raise RuntimeError("Cannot verify sync ownership without its LaunchAgent plist.")
-            subprocess.run(["launchctl", "bootout", service], check=True)
-        agent.unlink(missing_ok=True)
+    install_agent(setup, remove=True)
     for link in candidates:
         replace_link(link, roots)
     print(f"Removed dotfiles sync automation; replaced {len(candidates)} links with local copies.")

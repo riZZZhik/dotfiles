@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import shutil
+import subprocess
 import tempfile
 import unittest
 from copy import deepcopy
@@ -15,6 +16,7 @@ import tomlkit
 import yaml
 
 from src import apps, cli
+from src.config import load_setup
 
 SOURCE = Path(__file__).resolve().parents[1]
 
@@ -33,25 +35,15 @@ class AdoptSettingsTests(unittest.TestCase):
         (self.root / "config").mkdir()
         document = yaml.safe_load((SOURCE / "config/setup.yaml").read_text())
         self.sync = document["sync"]
+        self.sync["label"] = "com.dotfiles.sync"
         self.sync["state"] = str(self.home / "state")
         self.sync["agent"] = str(self.home / "Library/LaunchAgents/com.dotfiles.sync.plist")
         self.state = Path(self.sync["state"])
-        (self.root / "config/setup.yaml").write_text(
-            yaml.safe_dump(
-                {"settings": document["settings"], "sync": document["sync"], "copy_settings": []}
-            )
-        )
-        for target, value in (
-            ("src.config.ROOT", self.root),
-            ("src.apps.STATE", self.state),
-            ("src.apps.SYNC", self.sync),
-            ("src.apps.base.STATE", self.state),
-            ("src.apps.vscode.STATE", self.state),
-            ("src.apps.iterm.STATE", self.state),
-        ):
-            mock = patch(target, value)
-            mock.start()
-            self.addCleanup(mock.stop)
+        document["copy_settings"] = []
+        for name, target in document.items():
+            if name.startswith("setup-"):
+                target.pop("apps", None)
+        (self.root / "config/setup.yaml").write_text(yaml.safe_dump(document))
         mock = patch.object(Path, "home", return_value=self.home)
         mock.start()
         self.addCleanup(mock.stop)
@@ -74,7 +66,12 @@ class AdoptSettingsTests(unittest.TestCase):
         mock = patch("src.apps.iterm.ITerm.read_preferences", side_effect=self.read_iterm)
         mock.start()
         self.addCleanup(mock.stop)
-        mock = patch("src.apps.subprocess.run", return_value=SimpleNamespace(returncode=0))
+        mock = patch(
+            "src.apps.subprocess.run",
+            side_effect=lambda *a, **kw: SimpleNamespace(
+                returncode=0 if Path(self.sync["agent"]).exists() else 113
+            ),
+        )
         self.launchctl = mock.start()
         self.addCleanup(mock.stop)
         self.code_user = self.home / "Library/Application Support/Code/User"
@@ -124,7 +121,7 @@ class AdoptSettingsTests(unittest.TestCase):
         self.shell.assert_called_once_with("cleanup")
         self.assertFalse((self.home / ".codex/AGENTS.md").exists())
         agent = plistlib.loads(Path(self.sync["agent"]).read_bytes())
-        self.assertEqual(agent["WorkingDirectory"], str(self.root))
+        self.assertEqual(agent["WorkingDirectory"], str(self.root.resolve()))
         self.assertIn(str(self.code_user), agent["WatchPaths"])
         public = self.root / "config/vscode/settings.jsonc"
         self.assertEqual(json.loads(public.read_text())["editor.fontSize"], 22)
@@ -154,7 +151,7 @@ class AdoptSettingsTests(unittest.TestCase):
         self.inventory.unlink()
         self.codex.unlink()
         self.ready = False
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaises(ExceptionGroup):
             cli.main(["install"], self.root)
         self.assertTrue(Path(self.sync["agent"]).exists())
         self.launchctl.assert_called_with(
@@ -168,6 +165,29 @@ class AdoptSettingsTests(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertTrue((self.root / "config/vscode/settings.jsonc").exists())
         self.assertTrue((self.root / "config/iterm2/settings.json").exists())
+
+    def test_failed_adoption_does_not_skip_a_later_preset_import(self):
+        path = self.root / "config/setup.yaml"
+        document = yaml.safe_load(path.read_text())
+        document["sync"]["apps"] = ["vscode"]
+        path.write_text(yaml.safe_dump(document))
+        self.inventory.unlink()
+        with self.assertRaises(FileNotFoundError):
+            cli.main(["sync"], self.root)
+        self.assertFalse((self.state / "vscode/installed").exists())
+        self.inventory.write_text("[]")
+        document["copy_settings"] = ["vscode"]
+        path.write_text(yaml.safe_dump(document))
+        shared = self.root / "config/vscode"
+        shared.mkdir()
+        (shared / "settings.jsonc").write_text('{"editor.fontSize":18}')
+        (shared / "extras.jsonc").write_text("{}")
+        (shared / "keybindings.json").write_text("[]")
+        (shared / "extensions.txt").write_text("")
+        cli.main(["install"], self.root)
+        self.assertEqual(
+            json.loads((self.code_user / "settings.json").read_text())["editor.fontSize"], 18
+        )
 
     def test_yaml_discards_owner_presets_instead_of_importing_owner_only_keys(self):
         (self.root / "config/codex").mkdir()
@@ -221,7 +241,37 @@ class AdoptSettingsTests(unittest.TestCase):
         agent.write_bytes(original)
         self.sync["enabled"] = False
         with self.assertRaisesRegex(RuntimeError, "another checkout"):
-            apps.install_agent(self.root, ())
+            apps.install_agent(load_setup(self.root), remove=True)
+        self.assertEqual(agent.read_bytes(), original)
+
+    def test_registration_rejects_foreign_or_unverifiable_ownership(self):
+        setup = load_setup(self.root)
+        agent = Path(self.sync["agent"])
+        agent.parent.mkdir(parents=True)
+        for directory in ("", str(self.root / "other")):
+            original = plistlib.dumps({"Label": self.sync["label"], "WorkingDirectory": directory})
+            agent.write_bytes(original)
+            with self.assertRaisesRegex(RuntimeError, "another checkout"):
+                apps.install_agent(setup)
+            self.assertEqual(agent.read_bytes(), original)
+        self.launchctl.assert_not_called()
+        agent.unlink()
+        self.launchctl.side_effect = [SimpleNamespace(returncode=0)]
+        with self.assertRaisesRegex(RuntimeError, "Cannot verify"):
+            apps.install_agent(setup)
+        self.assertFalse(agent.exists())
+
+    def test_unload_failure_preserves_owned_agent(self):
+        setup = load_setup(self.root)
+        apps.install_agent(setup)
+        agent = Path(self.sync["agent"])
+        original = agent.read_bytes()
+        self.launchctl.side_effect = [
+            SimpleNamespace(returncode=0),
+            subprocess.CalledProcessError(1, "launchctl"),
+        ]
+        with self.assertRaises(subprocess.CalledProcessError):
+            apps.install_agent(setup, remove=True)
         self.assertEqual(agent.read_bytes(), original)
 
     def test_partial_copy_and_sync_are_independent_without_software_stages(self):
@@ -230,30 +280,27 @@ class AdoptSettingsTests(unittest.TestCase):
         document["sync"]["apps"] = ["iterm"]
         (self.root / "config/setup.yaml").write_text(yaml.safe_dump(document))
         vscode, iterm, codex = (Mock(WATCH_PATHS=()) for _ in range(3))
+        iterm.marker.exists.return_value = False
         with patch.dict(
             apps.APPLICATIONS,
             {
-                "vscode": lambda: vscode,
-                "iterm": lambda: iterm,
-                "codex": lambda: codex,
+                "vscode": lambda setup: vscode,
+                "iterm": lambda setup: iterm,
+                "codex": lambda setup: codex,
             },
         ):
             cli.main(["install"], self.root)
         vscode.install.assert_called_once_with()
         vscode.sync.assert_not_called()
         iterm.install.assert_called_once_with(copy_settings=False)
-        iterm.sync.assert_called_once_with()
+        iterm.sync.assert_not_called()
         codex.install.assert_not_called()
         codex.sync.assert_not_called()
         self.shell.assert_called_once_with("cleanup")
 
     def test_home_only_presets_skip_app_links_and_macos_actions(self):
-        source = yaml.safe_load((SOURCE / "config/setup.yaml").read_text())
         document = yaml.safe_load((self.root / "config/setup.yaml").read_text())
         document["copy_settings"] = ["home"]
-        document.update(
-            {key: source[key] for key in ("setup-codex", "setup-macos", "setup-terminal")}
-        )
         (self.root / "config/setup.yaml").write_text(yaml.safe_dump(document))
         (self.root / "home").mkdir()
         (self.root / "home/.example").write_text("preset")
@@ -262,4 +309,4 @@ class AdoptSettingsTests(unittest.TestCase):
         self.assertTrue((self.home / ".example").is_symlink())
         self.assertFalse((self.home / ".codex/AGENTS.md").exists())
         macos.assert_not_called()
-        self.shell.assert_called_once_with("packages", "plugins")
+        self.shell.assert_called_once_with("plugins")

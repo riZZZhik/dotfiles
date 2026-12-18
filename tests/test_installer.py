@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -35,29 +36,20 @@ class InstallerTests(unittest.TestCase):
         (self.root / "home/.config").mkdir(parents=True)
         (self.root / "home/.zshrc").write_text("# fixture shell\n")
         (self.root / "home/.config/starship.toml").write_text("# fixture prompt\n")
-        self.catalog = model.load_catalog(self.root)
-        for bundle in self.catalog:
-            for config in bundle.configuration:
-                source = self.root / config.source
-                source.parent.mkdir(parents=True, exist_ok=True)
-                if (SOURCE / config.source).is_dir():
-                    source.mkdir(exist_ok=True)
-                else:
-                    source.write_text("original\n")
+        self.setup = model.load_setup(self.root)
+        (self.root / "config/codex").mkdir()
+        for name in model.CODEX_LINKS:
+            (self.root / "config/codex" / name).write_text("original")
         self.local_home = Path(self.temp.name) / "local-home"
         self.local_home.mkdir()
         home_patch = patch.object(configuration.Path, "home", return_value=self.local_home)
         home_patch.start()
         self.addCleanup(home_patch.stop)
-        for module in ("src.apps", "src.apps.base", "src.apps.vscode", "src.apps.iterm"):
-            state_patch = patch(module + ".STATE", self.local_home / "state")
-            state_patch.start()
-            self.addCleanup(state_patch.stop)
-        self.selected = set()
         fork = patch("src.cli.run_shell")
         fork.start()
         self.addCleanup(fork.stop)
         self.shell_command("uname", "echo Darwin\n")
+        self.shell_command("launchctl", "exit 113\n")
 
     def init_git(self, *, commit=False):
         self.git("init", "-q")
@@ -68,6 +60,12 @@ class InstallerTests(unittest.TestCase):
             self.git("-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
 
     def copy_runtime(self):
+        # Both the launcher and its Python subprocess must see the simulated OS.
+        (self.root / "sitecustomize.py").write_text("import sys; sys.platform='darwin'\n")
+        sheldon = self.local_home / ".local/bin/sheldon"
+        sheldon.parent.mkdir(parents=True, exist_ok=True)
+        sheldon.write_text('#!/bin/bash\n[[ "$*" == lock ]]\n')
+        sheldon.chmod(0o755)
         shutil.copytree(
             SOURCE / "src", self.root / "src", ignore=shutil.ignore_patterns("__pycache__")
         )
@@ -75,79 +73,72 @@ class InstallerTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.root), *args], text=True)
 
-    def stages(self):
-        return tuple(stage for stage in self.catalog if stage.id in self.selected)
-
-    def configure(self):
+    def configure(self, *apps):
         path = self.root / "config/setup.yaml"
         document = yaml.safe_load(path.read_text())
-        document["copy_settings"] = [
-            name
-            for name in document["copy_settings"]
-            if name == "home" or "setup-" + name in self.selected
-        ]
-        document["sync"]["apps"] = [
-            name for name in ("codex", "vscode", "iterm") if "setup-" + name in self.selected
-        ]
-        path.write_text(
-            yaml.safe_dump(
-                {
-                    key: value
-                    for key, value in document.items()
-                    if key in {"settings", "sync", "copy_settings"} or key in self.selected
-                },
-                sort_keys=False,
-            )
-        )
+        document["copy_settings"] = ["home", *apps]
+        document["sync"]["apps"] = list(apps)
+        path.write_text(yaml.safe_dump(document))
 
-    def test_setup_groups_match_the_requested_order(self):
-        self.assertEqual(
-            [stage.id for stage in self.catalog],
-            [
-                "setup-terminal",
-                "setup-macos",
-                "setup-development",
-                "setup-codex",
-                "setup-desktop",
-                "setup-vscode",
-                "setup-iterm",
-            ],
-        )
-        document = yaml.safe_load((self.root / "config/setup.yaml").read_text())
-        for name in ("macos", "vscode", "iterm"):
-            self.assertNotIn("settings", document["setup-" + name])
-            self.assertIn(name, document["settings"])
+    def test_brewfile_installed_once_and_skipped_on_apply(self):
+        manifests = []
 
-    def test_selection_and_shared_dependency_are_resolved_once(self):
-        self.selected.add("setup-desktop")
-        plan = self.stages()
-        names = [p.name for p in model.collect_packages(plan)]
-        self.assertEqual(names.count("mas"), 1)
-        self.assertNotIn("visual-studio-code", names)
-        self.assertNotIn("tldr", names)
+        def capture(command, filename):
+            self.assertEqual(command, "packages")
+            manifests.append(Path(filename).read_text().splitlines())
 
-    def test_catalog_rejects_overlapping_ownership(self):
+        with patch.object(apps, "sync_apps"), patch.object(installer, "run_shell") as run:
+            run.side_effect = capture
+            setup = replace(self.setup, copies=())
+            installer.apply(setup, "install")
+            installer.apply(setup)
+            run.assert_called_once()
+            self.assertFalse(Path(run.call_args.args[1]).exists())
+        for tool in ["git", "git-lfs", "gh", "glab", "mas"]:
+            self.assertEqual(manifests[0].count(f"brew '{tool}'"), 1)
+        self.assertIn("mas 'Keynote', id: 409183694", manifests[0])
+
+    def test_selecting_package_groups_preserves_settings_and_sync(self):
         path = self.root / "config/setup.yaml"
-        settings = yaml.safe_load(path.read_text())
-        settings["setup-vscode"]["link"] = [{"source": "config/iterm2"}]
-        path.write_text(yaml.safe_dump(settings))
-        with self.assertRaisesRegex(ValueError, "overlapping owners"):
-            model.load_catalog(self.root)
-
-    def test_terminal_installs_git_and_hosting_clis(self):
-        self.selected.add("setup-terminal")
-        self.assertTrue(
-            {"gh", "git", "git-lfs", "glab"}
-            <= {p.name for p in model.collect_packages(self.stages())}
+        document = yaml.safe_load(path.read_text())
+        for name in ("setup-codex", "setup-development", "setup-desktop"):
+            document[name].pop("apps", None)
+        path.write_text(yaml.safe_dump(document))
+        setup = model.load_setup(self.root)
+        self.assertEqual(setup.settings, self.setup.settings)
+        self.assertEqual(setup.apps, self.setup.apps)
+        self.assertEqual(setup.copies, self.setup.copies)
+        self.assertIn("sheldon", setup.packages["brew"])
+        self.assertEqual(
+            setup.packages["cask"], ["iterm2", "font-fira-code", "font-fira-code-nerd-font"]
         )
+        self.assertNotIn("duti", setup.packages["brew"])
+        self.assertNotIn("mas", setup.packages)
+
+    def test_commenting_out_the_last_package_keeps_other_platforms_and_settings(self):
+        settings, packages = model.collect_targets(
+            yaml.safe_load("""
+            setup-terminal:
+              apps:
+                # brew: [zsh]
+            setup-codex:
+              apps:
+                cask:
+                  # - codex
+                release: [codex]
+              settings:
+                codex: {projectless_workspace_root: ~/dev/Codex}
+        """)
+        )
+        self.assertEqual(packages, {"release": ["codex"]})
+        self.assertEqual(settings["codex"]["projectless_workspace_root"], "~/dev/Codex")
 
     def test_macos_commands_and_vscode_associations_have_separate_settings(self):
-        settings = model.load("macos")
+        settings = self.setup.settings["macos"]
         self.assertNotIn("editor", settings)
-        self.assertIn("file_associations", model.load("vscode"))
-        self.assertIn("destination", model.load("iterm"))
+        self.assertIn("file_associations", self.setup.settings["vscode"])
         with patch.object(configuration.subprocess, "run") as run:
-            configuration.macos_preferences()
+            configuration.macos_preferences(settings)
         commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "defaults"]
         self.assertEqual(len(commands), 19)
         self.assertIn(
@@ -157,17 +148,15 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn("duti", {call.args[0][0] for call in run.call_args_list})
         settings["defaults"] = ['defaults write test greeting "hello world"']
         with (
-            patch.object(configuration, "load", return_value=settings),
             patch.object(configuration.subprocess, "run") as run,
         ):
-            configuration.macos_preferences()
+            configuration.macos_preferences(settings)
         self.assertIn(
             ["defaults", "write", "test", "greeting", "hello world"],
             [call.args[0] for call in run.call_args_list],
         )
 
-    def test_vscode_associations_do_not_require_the_macos_stage(self):
-        self.selected.add("setup-vscode")
+    def test_vscode_associations_do_not_require_macos_presets(self):
         self.shell_command("duti", 'echo "$*" >> "$COMMAND_LOG"\n')
         log = Path(self.temp.name) / "associations.log"
         with (
@@ -182,7 +171,7 @@ class InstallerTests(unittest.TestCase):
                 },
             ),
         ):
-            configuration.apply(self.root, self.stages(), command="install")
+            configuration.apply(replace(self.setup, copies=("vscode",)), command="install")
         self.assertEqual(
             log.read_text().splitlines(),
             [
@@ -200,27 +189,30 @@ class InstallerTests(unittest.TestCase):
             ],
         )
 
-    def test_unknown_stage_actions_are_rejected(self):
+    def test_invalid_targets_are_rejected(self):
         path = self.root / "config/setup.yaml"
         data = yaml.safe_load(path.read_text())
-        data["setup-test"] = {"title": "Test", "description": "Test", "mystery": True}
-        path.write_text(yaml.safe_dump(data))
-        with self.assertRaisesRegex(ValueError, "Unknown actions"):
-            model.load_catalog(self.root)
+        for target in (
+            {"mystery": True},
+            {"apps": {"apt": "git"}},
+            {"apps": {"apt": ["--help"]}},
+            {"apps": {"mas": {"Pages": True}}},
+            {"settings": {"codex": {}}},
+        ):
+            data["setup-test"] = target
+            path.write_text(yaml.safe_dump(data))
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "setup-test"):
+                model.load_setup(self.root)
 
     def test_daemon_selection_is_independent_of_preset_stages(self):
         path = self.root / "config/setup.yaml"
         document = yaml.safe_load(path.read_text())
-        for name in ("codex", "vscode", "iterm"):
-            del document["setup-" + name]
-        path.write_text(yaml.safe_dump(document))
-        model.load_catalog(self.root)
-        self.assertEqual(model.collect_apps(self.root), ("codex", "vscode", "iterm"))
+        self.assertEqual(model.load_setup(self.root).apps, ("codex", "vscode", "iterm"))
         for invalid in (["unsupported"], ["vscode", "vscode"], "vscode"):
             document["sync"]["apps"] = invalid
             path.write_text(yaml.safe_dump(document))
             with self.assertRaises(ValueError):
-                model.load_catalog(self.root)
+                model.load_setup(self.root)
 
     def test_yaml_copy_selection_and_daemon_switch_are_validated(self):
         path = self.root / "config/setup.yaml"
@@ -231,24 +223,16 @@ class InstallerTests(unittest.TestCase):
                 document["copy_settings"] = invalid
                 path.write_text(yaml.safe_dump(document))
                 with self.assertRaisesRegex(ValueError, "copy_settings"):
-                    model.load_catalog(self.root)
+                    model.load_setup(self.root)
         document = yaml.safe_load(original)
         document["sync"]["enabled"] = "false"
         path.write_text(yaml.safe_dump(document))
         with self.assertRaisesRegex(ValueError, "must be true or false"):
-            model.load_catalog(self.root)
+            model.load_setup(self.root)
 
-    def test_scalar_package_action_is_rejected_before_installation(self):
-        path = self.root / "config/setup.yaml"
-        data = yaml.safe_load(path.read_text())
-        data["setup-terminal"]["brew"] = "git"
-        path.write_text(yaml.safe_dump(data))
-        with self.assertRaisesRegex(ValueError, "setup-terminal.brew"):
-            model.load_catalog(self.root)
-
-    def test_home_links_even_with_no_app_stages(self):
+    def test_home_links_without_app_presets(self):
         with patch.object(apps, "sync_apps") as sync:
-            configuration.apply(self.root, self.stages())
+            configuration.apply(replace(self.setup, copies=("home",)))
         target = self.local_home / ".config/starship.toml"
         self.assertTrue(target.is_symlink())
         self.assertFalse(target.parent.is_symlink())
@@ -256,12 +240,12 @@ class InstallerTests(unittest.TestCase):
         extra = self.local_home / ".config/new-app.conf"
         extra.write_text("local only")
         self.assertFalse((self.root / "home/.config/new-app.conf").exists())
-        sync.assert_called_once_with(self.root, ("codex", "vscode", "iterm"), initialize=())
+        sync.assert_called_once_with(replace(self.setup, copies=("home",)), "apply")
 
     def test_missing_home_source_stops_before_linking(self):
         shutil.rmtree(self.root / "home")
         with self.assertRaisesRegex(RuntimeError, "Restore the repository home/"):
-            configuration.apply(self.root, self.stages())
+            configuration.apply(replace(self.setup, copies=("home",)))
         self.assertEqual(list(self.local_home.iterdir()), [])
 
     def test_correct_directory_symlink_is_preserved_on_rerun(self):
@@ -323,10 +307,6 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((original / "local-only").read_text(), "preserved")
         self.assertTrue(unrelated.is_symlink())
 
-    def test_seed_mode_is_rejected(self):
-        with self.assertRaises(TypeError):
-            model.Configuration("home/example", mode="seed")
-
     def test_install_leaves_existing_index_untouched(self):
         self.init_git(commit=True)
         (self.root / "home/.zshrc").write_text("existing edit")
@@ -343,14 +323,21 @@ class InstallerTests(unittest.TestCase):
         for name in ("install", ".python-version", "pyproject.toml"):
             shutil.copy2(SOURCE / name, self.root / name)
         self.shell_command("xcode-select", "exit 0\n")
+        brew = self.local_home / ".local/bin/brew"
+        brew.parent.mkdir(parents=True, exist_ok=True)
+        brew.write_text(
+            '#!/bin/bash\n[[ "$*" == cleanup ]] && exit 0\n'
+            '[[ "$1 $2" == "bundle install" ]] && grep -q "visual-studio-code" "${3#--file=}"\n'
+        )
+        brew.chmod(0o755)
         self.shell_command(
             "uv",
             'case "$1" in\n'
-            '  venv) mkdir -p .venv/bin; '
+            "  venv) mkdir -p .venv/bin; "
             'printf \'#!/bin/bash\\nexec "$INSTALLER_TEST_PYTHON" "$@"\\n\' '
-            '> .venv/bin/python; chmod +x .venv/bin/python ;;\n'
+            "> .venv/bin/python; chmod +x .venv/bin/python ;;\n"
             '  pip) [[ "$*" == *"--python .venv/bin/python --group installer"* ]] ;;\n'
-            '  *) exit 91 ;;\n'
+            "  *) exit 91 ;;\n"
             "esac\n",
         )
         result = subprocess.run(
@@ -361,9 +348,8 @@ class InstallerTests(unittest.TestCase):
             env={
                 **os.environ,
                 "HOME": str(self.local_home),
+                "PYTHONPATH": str(self.root),
                 "INSTALLER_TEST_PYTHON": sys.executable,
-                # The CLI prepends Homebrew to PATH; a function keeps cleanup isolated.
-                "BASH_FUNC_brew%%": '() { [[ "$*" == cleanup ]]; }',
                 "PATH": str(Path(self.temp.name) / "commands") + os.pathsep + os.environ["PATH"],
             },
             check=False,
@@ -376,7 +362,7 @@ class InstallerTests(unittest.TestCase):
         self.copy_runtime()
         shutil.copy2(SOURCE / ".python-version", self.root / ".python-version")
         user_python = self.local_home / ".local/bin/python3"
-        user_python.parent.mkdir(parents=True)
+        user_python.parent.mkdir(parents=True, exist_ok=True)
         user_python.write_text("existing user Python\n")
         self.shell_command("sudo", 'exec "$@"\n')
         self.shell_command("apt-get", "exit 0\n")
@@ -386,10 +372,10 @@ class InstallerTests(unittest.TestCase):
             'case "$1" in\n'
             '  venv) mkdir -p .venv/bin; ln -sf "$INSTALLER_TEST_PYTHON" .venv/bin/python ;;\n'
             '  pip) if [[ "$*" == *"--group installer"* && "$RUNTIME_FAIL" == 1 ]]; '
-            'then exit 89; fi ;;\n'
+            "then exit 89; fi ;;\n"
             '  python) [[ "$2" == install && "$*" == *--default* ]] ;;\n'
-            '  *) exit 91 ;;\n'
-            'esac\n',
+            "  *) exit 91 ;;\n"
+            "esac\n",
         )
         log = Path(self.temp.name) / "runtime.log"
         env = {
@@ -411,6 +397,7 @@ class InstallerTests(unittest.TestCase):
                     failed = subprocess.run(
                         ["bash", str(self.root / "src" / script), "--python"],
                         cwd=self.root,
+                        check=False,
                         env={**env, "RUNTIME_FAIL": "1"},
                         capture_output=True,
                         text=True,
@@ -421,6 +408,7 @@ class InstallerTests(unittest.TestCase):
                     result = subprocess.run(
                         ["bash", str(self.root / "src" / script), "--python"],
                         cwd=self.root,
+                        check=False,
                         env={**env, "RUNTIME_FAIL": "0"},
                         capture_output=True,
                         text=True,
@@ -438,7 +426,9 @@ class InstallerTests(unittest.TestCase):
                     ]
                     self.assertEqual(
                         global_commands,
-                        [f"pip install --python {user_python} --break-system-packages --group global"]
+                        [
+                            f"pip install --python {user_python} --break-system-packages --group global"
+                        ]
                         if libraries
                         else [],
                     )
@@ -499,6 +489,7 @@ class InstallerTests(unittest.TestCase):
         python.parent.mkdir(parents=True)
         python.write_text('#!/bin/bash\nexec "$INSTALLER_TEST_PYTHON" "$@"\n')
         python.chmod(0o755)
+        env["PYTHONPATH"] = str(self.root)
         env["INSTALLER_TEST_PYTHON"] = sys.executable
         for args in (["apply"], ["link", str(self.root / "home")]):
             with self.subTest(args=args):
@@ -519,7 +510,6 @@ class InstallerTests(unittest.TestCase):
 
     def test_failed_install_can_rerun_the_config_without_staging(self):
         self.init_git(commit=True)
-        self.selected.add("setup-desktop")
         self.configure()
         with (
             patch("src.cli.run_shell", side_effect=RuntimeError("package failed")),
@@ -575,19 +565,21 @@ class InstallerTests(unittest.TestCase):
             "https://github.com/friend/dotfiles.git",
         )
 
-    def test_sync_stops_on_first_failure_and_still_registers_agent(self):
-        first = SimpleNamespace(sync=Mock(side_effect=RuntimeError("invalid settings")))
-        second = SimpleNamespace(sync=Mock())
+    def test_sync_isolates_first_failure_and_still_registers_agent(self):
+        first = Mock(sync=Mock(side_effect=RuntimeError("invalid settings")))
+        setup = replace(self.setup, apps=("vscode", "iterm"))
+        second = Mock()
         with (
-            patch.object(apps, "STATE", Path(self.temp.name) / "state"),
-            patch.dict(apps.APPLICATIONS, {"vscode": lambda: first, "iterm": lambda: second}),
+            patch.dict(
+                apps.APPLICATIONS, {"vscode": lambda setup: first, "iterm": lambda setup: second}
+            ),
             patch.object(apps, "install_agent") as register,
             self.assertRaisesRegex(RuntimeError, "invalid settings"),
         ):
-            apps.sync_apps(self.root, ("vscode", "iterm"))
+            apps.sync_apps(setup, "install")
         first.sync.assert_called_once()
-        second.sync.assert_not_called()
-        register.assert_called_once_with(self.root, ("vscode", "iterm"))
+        second.sync.assert_called_once_with()
+        register.assert_called_once_with(setup)
 
     def shell_command(self, name, content):
         directory = Path(self.temp.name) / "commands"
@@ -619,8 +611,7 @@ class InstallerTests(unittest.TestCase):
     def test_package_install_uses_manifest_and_update_upgrades_everything(self):
         self.shell_command(
             "brew",
-            'echo "brew $*" >> "$COMMAND_LOG"\n'
-            '[[ "$COMMAND_FAIL" != 1 ]]\n',
+            'echo "brew $*" >> "$COMMAND_LOG"\n[[ "$COMMAND_FAIL" != 1 ]]\n',
         )
         self.shell_command("sheldon", 'echo "sheldon $*" >> "$COMMAND_LOG"\n')
         for action, expected in (
@@ -632,7 +623,7 @@ class InstallerTests(unittest.TestCase):
                 result = (
                     self.run_shell("update")
                     if action == "update"
-                    else self.run_shell("packages", action, *arguments)
+                    else self.run_shell("packages", *arguments)
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 log = Path(self.temp.name) / "commands.log"
@@ -642,12 +633,21 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(log.read_text().splitlines(), ["brew upgrade"])
 
+    def test_update_without_terminal_tools_still_cleans_up(self):
+        self.shell_command("brew", 'echo "$*" >> "$COMMAND_LOG"\n')
+        self.shell_command("sheldon", "exit 1\n")
+        with patch.dict(os.environ, {"BASH_FUNC_command%%": '() { [[ "$2" != sheldon ]]; }'}):
+            result = self.run_shell("update")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = Path(self.temp.name) / "commands.log"
+        self.assertEqual(log.read_text().splitlines(), ["upgrade", "cleanup"])
+
     def test_linux_update_cleans_only_after_packages_and_plugins_succeed(self):
         self.shell_command("uname", "echo Linux\n")
         self.shell_command("sudo", 'exec "$@"\n')
         self.shell_command(
-            "apt-get", 'echo "apt-get $*" >> "$COMMAND_LOG"\n'
-            '[[ "$COMMAND_FAIL" != 1 ]]\n',
+            "apt-get",
+            'echo "apt-get $*" >> "$COMMAND_LOG"\n[[ "$COMMAND_FAIL" != 1 ]]\n',
         )
         self.shell_command("sheldon", 'echo "sheldon $*" >> "$COMMAND_LOG"\n')
         with patch.dict(os.environ, {"BASH_FUNC_source%%": "() { ID=ubuntu; }"}):
@@ -741,46 +741,37 @@ class InstallerTests(unittest.TestCase):
         (backup,) = (self.root / ".private/backups/links").glob("*/.zshrc")
         self.assertEqual(backup.read_text(), "personal settings")
 
-    def test_sync_agent_invokes_installer_directly_and_does_not_reload_unchanged(self):
+    def test_sync_agent_invokes_installed_code_and_does_not_reload_unchanged(self):
         source = self.root / "src/apps/vscode.py"
         source.parent.mkdir(parents=True)
         source.write_text("# watched adapter\n")
         home = Path(self.temp.name) / "home"
         state = home / "state"
         state.mkdir(parents=True)
-        adapter = SimpleNamespace(WATCH_PATHS=[self.root / "config/vscode"])
-        codex_config = {
-            "shared": str(self.root / "config/codex/config.toml"),
-            "private": str(home / "private.toml"),
-            "destination": str(home / ".codex/config.toml"),
-            "baseline": str(state / "codex-baseline.toml"),
-            "backups": str(state / "backups"),
-        }
-        with patch("src.apps.base.load", return_value=codex_config):
-            codex_adapter = apps.Codex()
+        setup = replace(self.setup, apps=("vscode", "codex"))
         with (
             patch.object(configuration.Path, "home", return_value=home),
-            patch.object(apps, "STATE", state),
-            patch.dict(
-                apps.APPLICATIONS,
-                {"vscode": lambda: adapter, "codex": lambda: codex_adapter},
-            ),
             patch.object(apps.subprocess, "run") as run,
         ):
+            codex_adapter = apps.Codex(setup)
+            run.return_value.returncode = 113
+            apps.install_agent(setup)
             run.return_value.returncode = 0
-            apps.install_agent(self.root, ("vscode", "codex"))
             agent = home / "Library/LaunchAgents/com.dotfiles.sync.plist"
             data = plistlib.loads(agent.read_bytes())
-            self.assertEqual(data["ProgramArguments"], [sys.executable, "-m", "src.cli", "sync"])
-            self.assertEqual(data["WorkingDirectory"], str(self.root))
-            self.assertIn(str(self.root / "config/setup.yaml"), data["WatchPaths"])
-            self.assertIn(str(self.root / "src/apps/vscode.py"), data["WatchPaths"])
+            self.assertEqual(
+                data["ProgramArguments"],
+                [sys.executable, "-I", "-B", str(setup.state / "sync.pyz")],
+            )
+            self.assertEqual(data["WorkingDirectory"], str(self.root.resolve()))
+            self.assertNotIn(str(setup.root / "config/setup.yaml"), data["WatchPaths"])
+            self.assertNotIn(str(setup.root / "src/apps/vscode.py"), data["WatchPaths"])
             self.assertIn(str(codex_adapter.SHARED), data["WatchPaths"])
-            self.assertIn(codex_config["private"], data["WatchPaths"])
-            self.assertIn(codex_config["destination"], data["WatchPaths"])
+            self.assertIn(str(codex_adapter.PRIVATE), data["WatchPaths"])
+            self.assertIn(str(home / ".codex/config.toml"), data["WatchPaths"])
             self.assertNotIn(str(home / ".codex"), data["WatchPaths"])
-            self.assertFalse(any("sync.py" in p for p in data["ProgramArguments"]))
-            apps.install_agent(self.root, ("vscode", "codex"))
+            self.assertEqual((setup.state / "sync.pyz").read_bytes(), apps.agent_program())
+            apps.install_agent(setup)
             self.assertEqual(run.call_count, 3)
             run.assert_called_with(
                 ["launchctl", "print", f"gui/{os.getuid()}/com.dotfiles.sync"],
@@ -788,45 +779,33 @@ class InstallerTests(unittest.TestCase):
                 check=False,
             )
             run.side_effect = [
-                SimpleNamespace(returncode=1),
-                SimpleNamespace(returncode=0),
+                SimpleNamespace(returncode=113),
                 subprocess.CalledProcessError(5, "launchctl"),
             ]
             with self.assertRaises(subprocess.CalledProcessError):
-                apps.install_agent(self.root, ("vscode", "codex"))
-            run.side_effect = [SimpleNamespace(returncode=1), run.return_value, run.return_value]
-            apps.install_agent(self.root, ("vscode", "codex"))
+                apps.install_agent(setup)
+            run.side_effect = [SimpleNamespace(returncode=113), run.return_value]
+            apps.install_agent(setup)
             run.assert_called_with(
                 ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(agent)], check=True
             )
 
-    def test_moved_iterm_adapter_preserves_profile_identity_and_local_keys(self):
-        iterm = apps.ITerm()
-        original = {
-            "New Bookmarks": [
-                {
-                    "Guid": "local-guid",
-                    "Name": "Personal",
-                    "Keyboard Map": {"personal": {"Action": 1}},
-                }
-            ],
-            "Default Bookmark Guid": "local-guid",
-        }
-        shared = self.root / "iterm-fixture"
-        shared.mkdir()
-        (shared / "settings.json").write_text(
-            '{"Theme":"Fixture","Profile":{},"Hotkey":{"Has Hotkey":false},'
-            '"Global":{},"Remote":{"Guid":"fixture-remote","Name":"Remote"}}'
+    def test_installed_sync_does_not_import_checkout_code(self):
+        program = self.local_home / "sync.pyz"
+        program.write_bytes(apps.agent_program())
+        (self.root / "src").mkdir()
+        (self.root / "src/__init__.py").write_text("raise AssertionError('checkout imported')")
+        self.configure()
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(program)],
+            check=False,
+            cwd=self.root,
+            env={**os.environ, "HOME": str(self.local_home), "PYTHONPATH": str(self.root)},
+            capture_output=True,
+            text=True,
         )
-        with (
-            patch.object(iterm, "load_theme", return_value={}),
-            patch.object(iterm, "SHARED", shared),
-        ):
-            result, profiles = iterm.build_preferences(original)
-        self.assertEqual(result["New Bookmarks"][0]["Guid"], "local-guid")
-        self.assertEqual(result["New Bookmarks"][0]["Keyboard Map"]["personal"], {"Action": 1})
-        self.assertEqual(profiles["Profiles"][0]["Dynamic Profile Parent GUID"], "local-guid")
-        self.assertEqual(original["New Bookmarks"][0]["Keyboard Map"], {"personal": {"Action": 1}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.local_home / ".local/state/dotfiles/sync.lock").exists())
 
     def test_shared_preference_writer_keeps_private_permissions_and_content(self):
         path = Path(self.temp.name) / "preferences/settings.json"
@@ -841,9 +820,9 @@ class InstallerTests(unittest.TestCase):
             patch("src.cli.sys.platform", "win32"),
             patch("src.cli.run_shell") as operation,
             self.assertRaises(SystemExit),
+            patch("sys.stderr") as stderr,
         ):
-            with patch("sys.stderr") as stderr:
-                main(["apply"], self.root)
+            main(["apply"], self.root)
         diagnostic = "".join(call.args[0] for call in stderr.write.call_args_list)
         self.assertIn("supports macOS and Ubuntu Linux only", diagnostic)
         operation.assert_not_called()
@@ -861,11 +840,10 @@ class InstallerTests(unittest.TestCase):
             ask.assert_not_called()
         with patch.object(apps, "sync_apps") as sync:
             main(["sync"], self.root)
-            sync.assert_called_once_with(self.root, (), register_agent=False)
+            sync.assert_called_once_with(model.load_setup(self.root), "sync")
 
-    def test_only_install_initializes_apps(self):
-        self.selected.add("setup-vscode")
-        self.configure()
+    def test_app_dispatch_distinguishes_install_from_apply(self):
+        self.configure("vscode")
         for command in ("install", "apply"):
             with (
                 self.subTest(command=command),
@@ -873,16 +851,14 @@ class InstallerTests(unittest.TestCase):
                 patch.object(configuration.subprocess, "run"),
             ):
                 main([command], self.root)
-                sync.assert_called_once_with(
-                    self.root, ("vscode",), initialize=("vscode",) if command == "install" else ()
-                )
+                sync.assert_called_once_with(model.load_setup(self.root), command)
 
     def test_update_only_upgrades_packages_and_plugins_without_loading_settings(self):
         for platform in ("darwin", "linux"):
             with (
                 self.subTest(platform=platform),
                 patch("src.cli.sys.platform", platform),
-                patch("src.cli.load_catalog") as catalog,
+                patch("src.cli.load_setup") as catalog,
                 patch("src.cli.run_shell") as update,
                 patch.object(apps, "sync_apps") as sync,
             ):

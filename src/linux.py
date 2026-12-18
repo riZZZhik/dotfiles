@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from .config import ROOT, Package
+from .config import ROOT
 
 # Upstream release assets avoid Ubuntu's older shell-integration interfaces.
 REPOSITORIES = {
@@ -158,20 +158,22 @@ def install_release(tool: str) -> None:
         print(f"Installed {tool} {release['tag_name']}")
 
 
-def install_packages(packages: tuple[Package, ...]) -> None:
-    ubuntu = platform.freedesktop_os_release()
-    if ubuntu.get("ID") != "ubuntu":
+def install_packages(apt: list[str], releases: list[str]) -> None:
+    if platform.freedesktop_os_release().get("ID") != "ubuntu":
         raise RuntimeError("Linux installation currently supports Ubuntu only.")
-    apt = [package.name for package in packages if package.kind == "apt"]
+    unknown = set(releases) - REPOSITORIES.keys() - {"codex"}
+    if unknown:
+        raise ValueError(f"Unknown Ubuntu release tools: {sorted(unknown)}")
     if apt:
         privileged("apt-get", "install", "-y", *apt)
     # Debian/Ubuntu rename these commands. Keep aliases local, never alter /usr/bin.
     binary_directory = Path.home() / ".local/bin"
-    binary_directory.mkdir(parents=True, exist_ok=True)
-    for name, actual in (("fd", "fdfind"), ("bat", "batcat")):
+    for package, name, actual in (("fd-find", "fd", "fdfind"), ("bat", "bat", "batcat")):
+        if package not in apt:
+            continue
         destination = binary_directory / name
         if not shutil.which(name) and (source := shutil.which(actual)):
+            binary_directory.mkdir(parents=True, exist_ok=True)
             destination.symlink_to(source)
-    for package in packages:
-        if package.kind == "release":
-            install_release(package.name)
+    for tool in releases:
+        install_release(tool)

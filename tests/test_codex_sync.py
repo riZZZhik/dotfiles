@@ -8,13 +8,17 @@ from unittest.mock import patch
 import tomlkit
 
 from src.apps.codex import Codex
-from src.config import load
+from src.config import Setup, load_setup
+
+
+def adapter_for(root, settings):
+    return Codex(Setup(root, {"codex": settings}, {"state": "state"}, (), ()))
 
 
 class CodexSyncTests(unittest.TestCase):
     def mcp_adapter(self, root, shared, local, baseline=None):
         settings = {
-            **load("codex"),
+            **load_setup().settings["codex"],
             "private": str(root / "private.toml"),
             "shared": str(root / "shared.toml"),
             "destination": str(root / "local.toml"),
@@ -24,8 +28,82 @@ class CodexSyncTests(unittest.TestCase):
         for key, data in (("shared", shared), ("destination", local), ("baseline", baseline)):
             if data is not None:
                 Path(settings[key]).write_text(tomlkit.dumps(data))
-        with patch("src.apps.base.load", return_value=settings):
-            return Codex()
+        return adapter_for(root, settings)
+
+    def test_missing_target_privacy_rules_prevent_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            adapter = self.mcp_adapter(root, {}, {"notify": ["local"]})
+            del adapter.CONFIG["local_only"]
+            with self.assertRaisesRegex(ValueError, "setup-codex.*local_only"):
+                adapter.sync()
+            self.assertEqual(adapter.SHARED.read_text(), "")
+
+    def test_workspace_default_expands_at_install_and_stays_local(self):
+        for platform in ("darwin", "linux"):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                adapter = self.mcp_adapter(root, {"model": "preset"}, {})
+                with patch("sys.platform", platform), patch.object(Path, "home", return_value=root):
+                    adapter.install()
+                    adapter.sync()
+                local = tomlkit.parse((root / "local.toml").read_text())
+                workspace = local.get("desktop", {}).get("projectlessWorkspaceRoot")
+                expected = root / "dev/Codex"
+                self.assertEqual(workspace, str(expected) if platform == "darwin" else None)
+                self.assertEqual(expected.exists(), platform == "darwin")
+                self.assertNotIn("projectlessWorkspaceRoot", adapter.SHARED.read_text())
+
+    def test_incoming_url_change_requires_local_auth_review(self):
+        for auth, value in (
+            ("http_headers", {"Authorization": "fixture"}),
+            ("http_headers_helper", "/fixture/helper"),
+            ("bearer_token", "fixture"),
+            ("bearer_token_env_var", "FIXTURE"),
+            ("env_http_headers", {"Authorization": "FIXTURE"}),
+        ):
+            with self.subTest(auth=auth), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                server = {"url": "https://old.invalid", auth: value}
+                adapter = self.mcp_adapter(root, {}, {"mcp_servers": {"docs": server}})
+                adapter.sync()
+                self.assertNotIn(auth, adapter.SHARED.read_text())
+                changed = adapter.SHARED.read_text().replace("old.invalid", "new.invalid")
+                adapter.SHARED.write_text(changed)
+                before = {p: p.read_bytes() for p in root.glob("*.toml")}
+                with self.assertRaisesRegex(ValueError, "mcp_servers.docs.url"):
+                    adapter.sync()
+                self.assertEqual(before, {p: p.read_bytes() for p in root.glob("*.toml")})
+                local = root / "local.toml"
+                local.write_text(local.read_text().replace("old.invalid", "new.invalid"))
+                adapter.sync()
+                self.assertIn(auth, local.read_text())
+
+    def test_copy_only_preserves_both_presets_and_private_guard_until_sync(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = {"model": "mine", "desktop": {"projectlessWorkspaceRoot": "/fixture"}}
+            adapter = self.mcp_adapter(root, {"model": "preset"}, local)
+            private = '[mcp_servers.work]\nurl="https://work.invalid"\n'
+            adapter.PRIVATE.write_text(private)
+            before = adapter.SHARED.read_bytes()
+            adapter.install()
+            self.assertEqual(before, adapter.SHARED.read_bytes())
+            self.assertEqual(private, adapter.PRIVATE.read_text())
+            self.assertIn("work.invalid", (root / "local.toml").read_text())
+            adapter.PRIVATE.unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "private MCP"):
+                adapter.sync()
+            self.assertEqual(before, adapter.SHARED.read_bytes())
+            adapter.PRIVATE.write_text(private)
+            adapter.sync()
+            self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), {"model": "mine"})
+            self.assertEqual(
+                tomlkit.parse((root / "local.toml").read_text())["desktop"][
+                    "projectlessWorkspaceRoot"
+                ],
+                "/fixture",
+            )
 
     def test_copy_public_server_to_private_moves_it_and_preserves_local_auth(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -37,9 +115,10 @@ class CodexSyncTests(unittest.TestCase):
             private = root / "private.toml"
             private.touch()
             adapter.sync()
-            self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), {
-                "mcp_servers": {"work": {"url": server["url"]}}
-            })
+            self.assertEqual(
+                tomlkit.parse(adapter.SHARED.read_text()),
+                {"mcp_servers": {"work": {"url": server["url"]}}},
+            )
             private.write_bytes(adapter.SHARED.read_bytes())
             adapter.sync()
             self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), {})
@@ -47,9 +126,10 @@ class CodexSyncTests(unittest.TestCase):
             server["url"] = "https://changed.invalid"
             target.write_text(tomlkit.dumps(local))
             adapter.sync()
-            self.assertEqual(tomlkit.parse(private.read_text()), {
-                "mcp_servers": {"work": {"url": server["url"]}}
-            })
+            self.assertEqual(
+                tomlkit.parse(private.read_text()),
+                {"mcp_servers": {"work": {"url": server["url"]}}},
+            )
             self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), {})
             private.unlink()
             with self.assertRaises(FileNotFoundError):
@@ -65,7 +145,9 @@ class CodexSyncTests(unittest.TestCase):
             private.write_text('[mcp_servers.work]\nurl="https://work.invalid"\n')
             adapter.sync()
             target = root / "local.toml"
-            target.write_text(target.read_text() + '\n[mcp_servers.work.tools.internal]\nenabled=true\n')
+            target.write_text(
+                target.read_text() + "\n[mcp_servers.work.tools.internal]\nenabled=true\n"
+            )
             private.write_text("")
             before = {p: p.read_bytes() for p in root.glob("*.toml")}
             with self.assertRaisesRegex(ValueError, "Conflicting Codex setting: mcp_servers.work"):
@@ -84,7 +166,9 @@ class CodexSyncTests(unittest.TestCase):
             self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), public)
             adapter.sync()
             target = root / "local.toml"
-            self.assertEqual(set(tomlkit.parse(target.read_text())["mcp_servers"]), {"new", "preset"})
+            self.assertEqual(
+                set(tomlkit.parse(target.read_text())["mcp_servers"]), {"new", "preset"}
+            )
             target.write_text(tomlkit.dumps(public))
             adapter.sync()
             self.assertEqual(tomlkit.parse(private.read_text()), {})
@@ -143,8 +227,7 @@ class CodexSyncTests(unittest.TestCase):
                 shared["mcp_servers"]["another_machine"] = stdio
                 local = {"mcp_servers": {"local_tools": stdio}} if existing else None
                 adapter = self.mcp_adapter(root, shared, local)
-                with patch("src.apps.base.STATE", root / "state"):
-                    adapter.install()
+                adapter.install()
                 adapter.sync()
                 exported = tomlkit.parse((root / "shared.toml").read_text())["mcp_servers"]
                 installed = tomlkit.parse((root / "local.toml").read_text())["mcp_servers"]
@@ -222,8 +305,7 @@ class CodexSyncTests(unittest.TestCase):
                 "backups": str(root / "backups"),
                 "local_only": [["projects"]],
             }
-            with patch("src.apps.base.load", return_value=settings):
-                adapter = Codex()
+            adapter = adapter_for(root, settings)
             before = (shared.read_bytes(), shared.stat().st_mtime_ns)
             adapter.adopt_settings()
             adapter.sync()
@@ -254,8 +336,7 @@ class CodexSyncTests(unittest.TestCase):
                 "local_only": [["projects"], ["notify"], ["desktop", "local_path"]],
                 "backups": str(backups),
             }
-            with patch("src.apps.base.load", return_value=settings):
-                adapter = Codex()
+            adapter = adapter_for(root, settings)
             adapter.sync()
             data = tomlkit.parse(target.read_text())
             self.assertEqual(data["model"], "old")
@@ -284,20 +365,16 @@ class CodexSyncTests(unittest.TestCase):
                 "baseline": str(root / "baseline"),
                 "local_only": [["projects"]],
             }
-            with (
-                patch("src.apps.base.load", return_value=settings),
-                patch("src.apps.base.STATE", root / "state"),
-            ):
-                adapter = Codex()
-                adapter.install()
-                result = tomlkit.parse(target.read_text())
-                self.assertEqual(result["model"], "preset")
-                self.assertIn("/private/project", result["projects"])
-                self.assertNotIn("/private/project", shared.read_text())
-                before = target.read_bytes()
-                shared.write_text('model="changed"\n')
-                adapter.install()
-                self.assertEqual(target.read_bytes(), before)
+            adapter = adapter_for(root, settings)
+            adapter.install()
+            result = tomlkit.parse(target.read_text())
+            self.assertEqual(result["model"], "preset")
+            self.assertIn("/private/project", result["projects"])
+            self.assertNotIn("/private/project", shared.read_text())
+            before = target.read_bytes()
+            shared.write_text('model="changed"\n')
+            adapter.install()
+            self.assertEqual(target.read_bytes(), before)
 
     def test_invalid_or_conflicting_input_leaves_local_file_untouched(self):
         for shared_text, local_text in [
@@ -309,9 +386,9 @@ class CodexSyncTests(unittest.TestCase):
                 shared, target = root / "shared", root / "local"
                 shared.write_text(shared_text)
                 target.write_text(local_text)
-                with patch(
-                    "src.apps.base.load",
-                    return_value={
+                adapter = adapter_for(
+                    root,
+                    {
                         "shared": str(shared),
                         "private": str(root / "private.toml"),
                         "destination": str(target),
@@ -319,8 +396,7 @@ class CodexSyncTests(unittest.TestCase):
                         "baseline": str(root / "baseline"),
                         "local_only": [],
                     },
-                ):
-                    adapter = Codex()
+                )
                 with self.assertRaises(ValueError):
                     adapter.sync()
                 self.assertEqual(target.read_text(), local_text)
@@ -332,9 +408,9 @@ class CodexSyncTests(unittest.TestCase):
             shared, target = root / "shared", root / "local"
             shared.write_text('model="a"\n')
             target.write_text('model="b"\n')
-            with patch(
-                "src.apps.base.load",
-                return_value={
+            adapter = adapter_for(
+                root,
+                {
                     "shared": str(shared),
                     "private": str(root / "private.toml"),
                     "destination": str(target),
@@ -342,8 +418,7 @@ class CodexSyncTests(unittest.TestCase):
                     "baseline": str(root / "base"),
                     "local_only": [["projects"], ["mcp_servers", "*", "env"]],
                 },
-            ):
-                adapter = Codex()
+            )
             adapter.sync()
             target.write_text(
                 target.read_text()
@@ -369,9 +444,9 @@ class CodexSyncTests(unittest.TestCase):
             shared, target = root / "shared", root / "local"
             shared.write_text("")
             target.write_text('[desktop]\nprivate="keep"\n')
-            with patch(
-                "src.apps.base.load",
-                return_value={
+            adapter = adapter_for(
+                root,
+                {
                     "shared": str(shared),
                     "private": str(root / "private.toml"),
                     "destination": str(target),
@@ -379,8 +454,7 @@ class CodexSyncTests(unittest.TestCase):
                     "baseline": str(root / "base"),
                     "local_only": [["desktop", "private"]],
                 },
-            ):
-                adapter = Codex()
+            )
             adapter.sync()
             shared.write_text('desktop="replacement"\n')
             before = target.read_bytes()
@@ -406,8 +480,7 @@ class CodexSyncTests(unittest.TestCase):
                     "local_only": [],
                 }
                 before = {p.name: p.read_bytes() for p in root.iterdir()}
-                with patch("src.apps.base.load", return_value=settings):
-                    adapter = Codex()
+                adapter = adapter_for(root, settings)
                 with self.assertRaisesRegex(FileNotFoundError, "restore missing configuration"):
                     adapter.sync()
                 self.assertEqual(before, {p.name: p.read_bytes() for p in root.iterdir()})
@@ -419,9 +492,9 @@ class CodexSyncTests(unittest.TestCase):
                 for name in ("local", "shared"):
                     if missing not in (name, "both"):
                         (root / name).write_text('model="synthetic"\n')
-                with patch(
-                    "src.apps.base.load",
-                    return_value={
+                adapter = adapter_for(
+                    root,
+                    {
                         "shared": str(root / "shared"),
                         "private": str(root / "private.toml"),
                         "destination": str(root / "local"),
@@ -429,8 +502,7 @@ class CodexSyncTests(unittest.TestCase):
                         "backups": str(root / "backups"),
                         "local_only": [],
                     },
-                ):
-                    adapter = Codex()
+                )
                 adapter.sync()
                 expected = {} if missing == "both" else {"model": "synthetic"}
                 for name in ("local", "shared", "baseline"):
@@ -443,9 +515,9 @@ class CodexSyncTests(unittest.TestCase):
                 for name in ("local", "shared", "baseline"):
                     (root / name).write_text('model="synthetic"\n')
                 (root / empty).write_text("")
-                with patch(
-                    "src.apps.base.load",
-                    return_value={
+                adapter = adapter_for(
+                    root,
+                    {
                         "shared": str(root / "shared"),
                         "private": str(root / "private.toml"),
                         "destination": str(root / "local"),
@@ -453,8 +525,7 @@ class CodexSyncTests(unittest.TestCase):
                         "backups": str(root / "backups"),
                         "local_only": [],
                     },
-                ):
-                    adapter = Codex()
+                )
                 adapter.sync()
                 for name in ("local", "shared", "baseline"):
                     self.assertEqual(tomlkit.parse((root / name).read_text()), {})

@@ -10,7 +10,7 @@ from src.apps.jsonc import Document
 class JSONCProjectionTests(unittest.TestCase):
     def test_crlf_bom_and_inline_comments_after_the_final_retained_entry(self):
         source = '\ufeff{\r\n  "keep": 1, // kept note\r\n  "remove": 2\r\n}\r\n'
-        result = Document(source).project({"keep": 1}, lambda comment: True)
+        result = Document(source).render({"keep": 1})
         self.assertEqual(json5.loads(result), {"keep": 1})
         self.assertIn("// kept note\r\n}", result)
         self.assertTrue(result.startswith("\ufeff{"))
@@ -29,9 +29,9 @@ class JSONCProjectionTests(unittest.TestCase):
 // Document footer
 """
         document = Document(source)
-        self.assertEqual(document.project(document.value), source)
+        self.assertEqual(document.render(document.value), source)
         chosen = {"keep": document.value["keep"], "unicodeKey": document.value["unicodeKey"]}
-        result = document.project(chosen, lambda comment: True)
+        result = document.render(chosen)
         self.assertEqual(json5.loads(result), chosen)
         for kept in (
             "// Kept leading note",
@@ -40,12 +40,7 @@ class JSONCProjectionTests(unittest.TestCase):
             "https://example.invalid/a,//b",
         ):
             self.assertIn(kept, result)
-        for removed in (
-            "Removed leading note",
-            "Removed tail",
-            "Document header",
-            "Document footer",
-        ):
+        for removed in ("Removed leading note", "Removed tail"):
             self.assertNotIn(removed, result)
 
     def test_first_middle_last_and_all_entries_with_comma_conventions(self):
@@ -58,7 +53,7 @@ class JSONCProjectionTests(unittest.TestCase):
             )
             for selected in subsets:
                 with self.subTest(source=source, selected=selected):
-                    projected = doc.project(selected)
+                    projected = doc.render(selected)
                     self.assertEqual(json5.loads(projected), selected)
                     if selected:
                         self.assertEqual(projected[-2] == ",", source[-2] == ",")
@@ -76,27 +71,19 @@ class JSONCProjectionTests(unittest.TestCase):
   // #endregion Outer
 }
 """
-        result = Document(source).project({"public": 2}, lambda comment: True)
+        result = Document(source).render({"public": 2})
         self.assertEqual(json5.loads(result), {"public": 2})
         self.assertEqual(result.count("// #region"), 2)
         self.assertEqual(result.count("// #endregion"), 2)
         self.assertNotIn("Empty", result)
-        redacted = Document(source).project({"public": 2}, lambda c: "Inner" not in c)
-        self.assertEqual(redacted.count("// #region"), 1)
-        self.assertEqual(redacted.count("// #endregion"), 1)
-        self.assertNotIn("Inner", redacted)
-        nested = """{
-  "keep": {
-    // #region private-label
-    "option": true
-    // #endregion
-  },
-  "remove": 1
-}"""
-        document = Document(nested)
-        redacted = document.project(
-            {"keep": document.value["keep"]}, lambda comment: "private-label" not in comment
-        )
-        self.assertEqual(json5.loads(redacted), {"keep": {"option": True}})
-        self.assertNotIn("#region", redacted)
-        self.assertNotIn("#endregion", redacted)
+
+    def test_insert_change_reorder_and_preserve_preset_comments(self):
+        doc = Document('{"a": 1, "b": {"a": 1 /* nested */}}')
+        values = {"a": True, "b": {"a": 2, "c": 3}, "new": ["v"]}
+        output = doc.render(values)
+        self.assertIs(json5.loads(output)["a"], True)
+        self.assertIn("/* nested */", output)
+        self.assertEqual(Document(output).render(values), output)
+        result = Document("[1, /* one */ 2]").render([2, 1, 3])
+        self.assertEqual(json5.loads(result), [2, 1, 3])
+        self.assertIn("/* one */", result)

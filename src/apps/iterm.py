@@ -1,35 +1,37 @@
-"""Initialize iTerm once, then export selected portable preferences."""
+"""Export portable iTerm changes. Only an explicit, closed-app apply imports a pull."""
 
 from __future__ import annotations
 
 import json
+import math
 import plistlib
 import re
 import subprocess
 import tempfile
 import uuid
-from copy import deepcopy
 from pathlib import Path
-from urllib.parse import quote
-from urllib.request import urlopen
+from typing import ClassVar
 
-from ..config import path
-from .base import STATE, App, write_if_changed, write_json_if_changed
+from .base import App, digest, fingerprint, write_if_changed
 
 
 class ITerm(App):
     NAME = "iterm"
+    DEFAULTS: ClassVar[dict] = {
+        "domain": "com.googlecode.iterm2",
+        "process": "iTerm2",
+        "shared": "config/iterm2",
+        "profiles": "~/Library/Application Support/iTerm2/DynamicProfiles",
+        "backups": ".private/backups/iterm2",
+    }
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, setup):
+        super().__init__(setup)
         self.DOMAIN = self.CONFIG["domain"]
-        self.DESTINATION = path(self.CONFIG["destination"])
-        self.THEME_LIBRARY = self.CONFIG["theme_library"]
+        self.profiles = setup.path(self.CONFIG["profiles"])
         self.PREFERENCES = Path.home() / "Library/Preferences" / (self.DOMAIN + ".plist")
-        self.WATCH_PATHS = (self.PREFERENCES, self.DESTINATION.parent)
-
-    def install(self, *, copy_settings: bool = True) -> None:
-        self.install_once(self.copy_settings, configured=not copy_settings)
+        self.preset = self.SHARED / "settings.json"
+        self.WATCH_PATHS = (self.PREFERENCES, self.profiles, self.preset)
 
     def read_preferences(self) -> tuple[dict, bytes]:
         raw = subprocess.run(
@@ -47,44 +49,145 @@ class ITerm(App):
             raise RuntimeError("Open iTerm once, then quit it normally and rerun ./install.")
         return original, exported
 
-    def copy_settings(self) -> None:
-        original, exported = self.read_preferences()
-        if original.get("LoadPrefsFromCustomFolder"):
-            raise RuntimeError("Disable iTerm's custom preferences folder before copying presets.")
+    def require_closed(self):
         running = subprocess.run(
             ["pgrep", "-x", self.CONFIG["process"]], stdout=subprocess.DEVNULL, check=False
         )
         if running.returncode == 0:
-            raise RuntimeError(
-                "Quit iTerm normally before its first settings copy, then rerun ./install."
-            )
+            raise RuntimeError("Quit iTerm normally before importing preferences.")
         if running.returncode != 1:
             running.check_returncode()
-        preferences, profiles = self.build_preferences(original)
-        self.save_backup(exported, "preferences", ".plist")
+
+    def copy_settings(self):
+        self.reconcile("install")
+
+    def sync(self):
+        self.reconcile("sync")
+
+    def apply(self, *, export=True):
+        self.reconcile("apply", export=export)
+
+    def dynamic_files(self):
+        return {p: fingerprint(p) for p in sorted(self.profiles.glob("*.json"))}
+
+    def with_dynamic(self, native, files):
+        # iTerm can also store the effective profile, including inherited values.
+        # Its owning JSON file may contain only a few overrides.
+        profiles = {p["Guid"]: p for p in native["New Bookmarks"]}
+        if len(profiles) != len(native["New Bookmarks"]):
+            raise ValueError("Duplicate iTerm profile GUID.")
+        owners = {}
+        for source in files:
+            for profile in json.loads(source.read_text())["Profiles"]:
+                guid = profile["Guid"]
+                if guid in owners or (
+                    guid in profiles and not profiles[guid].get("Is Dynamic Profile")
+                ):
+                    raise ValueError("Ambiguous dynamic iTerm profile ownership.")
+                owners[guid] = source
+                effective = {**profiles.get(guid, {}), "Is Dynamic Profile": True}
+                for key, value in profile.items():
+                    if not equal_override(effective.get(key), value):
+                        effective[key] = value
+                profiles[guid] = effective
+        return {**native, "New Bookmarks": list(profiles.values())}, owners
+
+    def reconcile(self, operation, *, export=True):
+        initial = operation == "install"
+        previous = self.previous()
+        before = fingerprint(self.preset)
+        tracked = bool(previous) or self.marker.exists()
+        if (initial or tracked) and not before:
+            raise FileNotFoundError("Restore the missing iTerm preset before syncing.")
+        saved = json.loads(self.preset.read_text())["Preferences"] if initial or tracked else None
+        native, raw = self.read_preferences()
+        files = self.dynamic_files()
+        current, owners = self.with_dynamic(native, files)
+        # Native GUIDs never leave local state. Keep IDs across reorder and rename.
+        ids, next_id = profile_ids(current, previous.get("profiles", {}), previous.get("next", 1))
+        local = self.portable(current, ids)
+        local_hash = signature(local)
+        incoming = tracked and before != previous.get("preset") and signature(saved) != local_hash
+
+        def recheck():
+            if (
+                self.read_preferences()[0] != native
+                or self.dynamic_files() != files
+                or fingerprint(self.preset) != before
+            ):
+                raise RuntimeError("iTerm changed during sync. Retry.")
+
+        if initial or incoming:
+            if not initial:
+                if local_hash != previous.get("local"):
+                    raise RuntimeError(
+                        "iTerm conflict. Reconcile local and preset changes before syncing."
+                    )
+                if operation != "apply":
+                    raise RuntimeError(
+                        "iTerm preset changed. Include iterm in copy_settings, quit iTerm and run ./install apply."
+                    )
+            self.require_closed()
+            if native.get("LoadPrefsFromCustomFolder"):
+                raise RuntimeError("Disable iTerm's custom preferences folder before importing.")
+            restored, ids = self.merged(current, saved, {} if initial else ids)
+            local_hash = signature(self.portable(restored, ids))
+            if not initial and local_hash != signature(saved):
+                raise ValueError(
+                    "Cannot safely apply iTerm deletions or private fields. Review the preset."
+                )
+            updates = self.split_dynamic(restored, current, native, owners)
+            recheck()
+            self.import_settings(restored, raw, updates)
+            result, _ = self.with_dynamic(self.read_preferences()[0], self.dynamic_files())
+            if signature(self.portable(result, ids)) != local_hash:
+                raise RuntimeError("iTerm import did not round-trip. Check the saved backup.")
+            next_id = max(next_id, next_profile_id(ids))
+        elif not export:
+            return
+        elif signature(saved) != local_hash:
+            recheck()
+            content = json.dumps({"Preferences": local}, indent=2, ensure_ascii=False) + "\n"
+            write_if_changed(self.preset, content)
+            before = digest(content)
+        self.record({"preset": before, "local": local_hash, "profiles": ids, "next": next_id})
+
+    def split_dynamic(self, restored, current, native, owners):
+        """Keep dynamic edits in their original files, preserving unrelated entries."""
+        originals = {p["Guid"]: p for p in current["New Bookmarks"]}
+        native_ids = {p["Guid"] for p in native["New Bookmarks"]}
+        updates = {}
+        bookmarks = []
+        for profile in restored["New Bookmarks"]:
+            guid = profile["Guid"]
+            if not profile.get("Is Dynamic Profile") or guid in native_ids:
+                bookmarks.append(profile)
+            if guid in owners and originals[guid] != profile:
+                path = owners[guid]
+                if path not in updates:
+                    updates[path] = json.loads(path.read_text())
+                item = next(p for p in updates[path]["Profiles"] if p["Guid"] == guid)
+                # Write only changed overrides. Copying the whole profile would
+                # freeze inherited fields and potentially replace local commands.
+                for key, value in profile.items():
+                    if originals[guid].get(key) != value:
+                        if key in item and not equal_override(item[key], originals[guid].get(key)):
+                            raise ValueError("Dynamic profile has unapplied local edits.")
+                        item[key] = value
+            elif profile.get("Is Dynamic Profile") and guid not in originals:
+                updates[self.profiles / f"dotfiles-{guid}.json"] = {"Profiles": [profile]}
+        restored["New Bookmarks"] = bookmarks
+        return updates
+
+    def import_settings(self, restored, raw, updates):
+        self.require_closed()
+        self.save_backup(raw, "preferences", ".plist")
         with tempfile.NamedTemporaryFile(suffix=".plist") as merged:
-            merged.write(plistlib.dumps(preferences, fmt=plistlib.FMT_BINARY))
+            merged.write(plistlib.dumps(restored, fmt=plistlib.FMT_BINARY))
             merged.flush()
             subprocess.run(["defaults", "import", self.DOMAIN, merged.name], check=True)
-        if profiles is not None:
-            self.write(self.DESTINATION, json.dumps(profiles, indent=2) + "\n")
-
-    def sync(self) -> None:
-        original, _ = self.read_preferences()
-        profiles = original["New Bookmarks"]
-        known = {profile.get("Guid") for profile in profiles}
-        for source in sorted(self.DESTINATION.parent.glob("*.json")):
-            for profile in json.loads(source.read_text()).get("Profiles", []):
-                if profile.get("Guid") not in known:
-                    profiles.append(profile)
-                    known.add(profile.get("Guid"))
-        guids = {
-            profile["Guid"]: f"profile-{index + 1}"
-            for index, profile in enumerate(profiles)
-            if "Guid" in profile
-        }
-        portable = self.portable(original, guids)
-        write_json_if_changed(self.SHARED / "settings.json", {"Preferences": portable})
+        for path, data in updates.items():
+            self.write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
     def portable(self, data, guids: dict[str, str], key=""):
         if isinstance(data, dict):
@@ -123,6 +226,7 @@ class ITerm(App):
             for name, value in data.items():
                 if (
                     name in private_keys
+                    or self.local_data(name)
                     or self.sensitive_key(name)
                     or name.startswith(("NoSync", "NS", "SU", "Apple"))
                 ):
@@ -148,20 +252,35 @@ class ITerm(App):
             return data
         return data if isinstance(data, (int, float, bool)) else None
 
-    def restore_preferences(self, current: dict, saved: dict) -> dict:
-        existing = {
-            profile.get("Name"): profile
-            for profile in current["New Bookmarks"]
-            if not profile.get("Dynamic Profile")
-        }
-        profiles = saved.get("New Bookmarks", [])
-        identities = {
-            profile["Guid"]: existing.get(profile.get("Name"), {}).get(
-                "Guid", str(uuid.uuid4()).upper()
-            )
-            for profile in profiles
-            if "Guid" in profile
-        }
+    def merged(self, current, saved, ids):
+        native = current["New Bookmarks"]
+        profiles = saved["New Bookmarks"]
+        for group in (profiles, native):
+            if (
+                not group
+                or len({p["Name"] for p in group}) != len(group)
+                or len({p["Guid"] for p in group}) != len(group)
+            ):
+                raise ValueError("Ambiguous iTerm profile identity.")
+        existing = {p["Guid"]: p for p in native}
+        by_name = {p["Name"]: p["Guid"] for p in native}
+        identities = {v: k for k, v in ids.items()}
+        for p in profiles:
+            label = p["Guid"]
+            if not re.fullmatch(r"profile-[1-9]\d*", label):
+                raise ValueError("Invalid portable iTerm profile ID.")
+            if label not in identities:
+                guid = by_name.get(p["Name"])
+                if guid and ids:
+                    raise ValueError("Incoming iTerm profile collides with an existing name.")
+                identities[label] = guid or str(uuid.uuid4()).upper()
+            original = existing.get(identities[label], {})
+            if original and bool(original.get("Is Dynamic Profile")) != bool(
+                p.get("Is Dynamic Profile")
+            ):
+                raise ValueError("Cannot switch iTerm profile ownership.")
+        if self.portable(saved, {key: key for key in identities}) != saved:
+            raise ValueError("Private fields in iTerm preset.")
 
         def remap(value):
             if isinstance(value, dict):
@@ -172,18 +291,22 @@ class ITerm(App):
 
         def merge(local, shared):
             if isinstance(local, dict) and isinstance(shared, dict):
+                if "Command" in local and "Custom Command" in local:
+                    shared = {**shared, "Custom Command": local["Custom Command"]}
                 return {
                     key: merge(local.get(key), value) if key in shared else value
                     for key, value in (local | shared).items()
                 }
-            return deepcopy(shared)
+            if isinstance(local, list) and local != shared and self.portable(local, ids) != local:
+                raise ValueError("Cannot replace an iTerm list containing private fields.")
+            return shared
 
         portable = remap(saved)
         restored = merge(
             current, {key: value for key, value in portable.items() if key != "New Bookmarks"}
         )
         imported = [
-            merge(existing.get(profile.get("Name"), {}), profile)
+            merge(existing.get(profile["Guid"], {}), profile)
             for profile in portable.get("New Bookmarks", [])
         ]
         imported_ids = {profile.get("Guid") for profile in imported}
@@ -192,71 +315,40 @@ class ITerm(App):
             for profile in current["New Bookmarks"]
             if profile.get("Guid") not in imported_ids
         ]
-        return restored
+        ids = {v: k for k, v in identities.items()}
+        return restored, profile_ids(restored, ids, next_profile_id(ids))[0]
 
-    def build_preferences(self, preferences: dict) -> tuple[dict, dict | None]:
-        preferences = deepcopy(preferences)
-        settings = json.loads((self.SHARED / "settings.json").read_text())
-        if "Preferences" in settings:
-            return self.restore_preferences(preferences, settings["Preferences"]), None
-        native = [
-            profile
-            for profile in preferences.get("New Bookmarks", [])
-            if profile.get("Guid") != settings["Remote"]["Guid"]
-            and not profile.get("Dynamic Profile")
-        ]
-        if not native:
-            raise ValueError("Open iTerm once to create its default profile, then retry.")
-        theme = settings.get("Colors") or self.load_theme(preferences, settings["Theme"])
-        common = {**settings["Profile"], **theme}
-        parent = next(
-            (
-                profile
-                for profile in native
-                if profile["Guid"] == preferences.get("Default Bookmark Guid")
-            ),
-            native[0],
+
+def equal_override(current, override):
+    # JSON and the native plist can disagree in the last digits of a float.
+    if isinstance(current, float) and isinstance(override, float):
+        return math.isclose(current, override, rel_tol=1e-6, abs_tol=1e-8)
+    return type(current) is type(override) and current == override
+
+
+def next_profile_id(ids):
+    return max(int(v.split("-")[1]) for v in ids.values()) + 1
+
+
+def profile_ids(data, known, number):
+    ids = {}
+    for profile in data["New Bookmarks"]:
+        guid = profile["Guid"]
+        if guid in known:
+            ids[guid] = known[guid]
+        else:
+            ids[guid] = f"profile-{number}"
+            number += 1
+    return ids, number
+
+
+def signature(values):
+    # iTerm loads dynamic profiles by local filename. Only native order is portable.
+    if values:
+        profiles = values["New Bookmarks"]
+        native = [p for p in profiles if not p.get("Is Dynamic Profile")]
+        dynamic = sorted(
+            (p for p in profiles if p.get("Is Dynamic Profile")), key=lambda p: p["Guid"]
         )
-        hotkeys = [profile for profile in native if profile.get("Has Hotkey")]
-        if not hotkeys and settings["Hotkey"].get("Has Hotkey", True):
-            hotkey = deepcopy(parent)
-            hotkey.update({"Name": "Hotkey Window", "Guid": str(uuid.uuid4()).upper()})
-            preferences["New Bookmarks"].append(hotkey)
-            native.append(hotkey)
-            hotkeys.append(hotkey)
-        for profile in native:
-            self.apply_profile_settings(profile, common)
-        for profile in hotkeys:
-            self.apply_profile_settings(profile, settings["Hotkey"])
-        global_settings = deepcopy(settings["Global"])
-        keymap = global_settings.pop("GlobalKeyMap", {})
-        preferences.update(global_settings)
-        preferences.setdefault("GlobalKeyMap", {}).update(keymap)
-        preferences.setdefault("Custom Color Presets", {})[settings["Theme"]] = theme
-        remote = {**common, **settings["Remote"]}
-        remote["Dynamic Profile Parent GUID"] = parent["Guid"]
-        return preferences, {"Profiles": [remote]}
-
-    def apply_profile_settings(self, profile: dict, settings: dict) -> None:
-        values = deepcopy(settings)
-        keymap = values.pop("Keyboard Map", {})
-        for action in keymap.values():
-            if action.get("Text") == "$PROFILE_GUID":
-                action["Text"] = profile["Guid"]
-        profile.update(values)
-        profile.setdefault("Keyboard Map", {}).update(keymap)
-
-    def load_theme(self, preferences: dict, name: str) -> dict:
-        preset = preferences.get("Custom Color Presets", {}).get(name)
-        if preset is not None:
-            return preset
-        cache = STATE / self.CONFIG["theme_cache"] / f"{quote(name, safe='')}.json"
-        if cache.exists():
-            return json.loads(cache.read_text())
-        with urlopen(
-            f"{self.THEME_LIBRARY}{quote(name)}.itermcolors",
-            timeout=self.CONFIG["theme_timeout_seconds"],
-        ) as response:
-            theme = plistlib.loads(response.read())
-        write_if_changed(cache, json.dumps(theme))
-        return theme
+        values = {**values, "New Bookmarks": native + dynamic}
+    return digest(json.dumps(values, sort_keys=True))

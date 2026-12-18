@@ -33,20 +33,6 @@ fork() (
   printf 'Fork ready: https://github.com/%s/%s\n' "$login" "$repo"
 )
 
-packages() (
-  action=$1
-  shift
-  case "$action" in
-    plugins)
-      sheldon lock
-      exit 0
-      ;;
-  esac
-  homebrew
-  manifest=$1
-  brew bundle install "--file=$manifest"
-)
-
 touch_id() (
   config=$1
   source=$config
@@ -68,7 +54,7 @@ touch_id() (
 cleanup() (
   if [[ $(uname -s) == Linux ]]; then
     bash "$(dirname "${BASH_SOURCE[0]}")/linux.sh" --cleanup
-  else
+  elif command -v brew >/dev/null; then
     brew cleanup
   fi
 )
@@ -76,10 +62,12 @@ cleanup() (
 update() (
   if [[ $(uname -s) == Linux ]]; then
     bash "$(dirname "${BASH_SOURCE[0]}")/linux.sh" --update
-  else
+  elif command -v brew >/dev/null; then
     brew upgrade
   fi
-  sheldon lock --update
+  if command -v sheldon >/dev/null; then
+    sheldon lock --update
+  fi
   cleanup
 )
 
@@ -94,8 +82,11 @@ case "${1:-}" in
     exit
     ;;
   --packages)
-    shift
-    packages "$@"
+    homebrew
+    brew bundle install "--file=$2"
+    ;;
+  --plugins)
+    sheldon lock
     exit
     ;;
   --touch-id)

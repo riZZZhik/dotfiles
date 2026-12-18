@@ -2,21 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import tempfile
-from abc import ABC, abstractmethod
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
-import json5
-
-from ..config import load, path
-
-SYNC = load("sync")
-STATE = path(SYNC["state"])
+from ..config import Setup
 
 
 def save_backup(content: bytes, directory: Path, name: str, suffix: str) -> Path:
@@ -48,30 +42,26 @@ def write_if_changed(target: Path, content: str | bytes, backups: Path | None = 
         Path(temporary).unlink(missing_ok=True)
 
 
-def write_json_if_changed(target: Path, values: Any) -> None:
-    """Preserve existing JSON/JSONC formatting when exported values already match."""
-    if target.exists():
-        try:
-            if json5.loads(target.read_text()) == values:
-                write_if_changed(target, target.read_bytes())
-                return
-        except ValueError:
-            pass
-    write_if_changed(target, json.dumps(values, indent=2, ensure_ascii=False) + "\n")
+def digest(data: bytes | str) -> str:
+    return hashlib.sha256(data.encode() if isinstance(data, str) else data).hexdigest()
 
 
-class App(ABC):
+def fingerprint(path: Path) -> str | None:
+    if path.is_symlink():
+        raise ValueError(f"Refusing a symlinked sync file: {path}")
+    return digest(path.read_bytes()) if path.exists() else None
+
+
+class App:
     NAME: str
+    DEFAULTS: ClassVar[dict]
     WATCH_PATHS: tuple[Path, ...]
 
-    def __init__(self):
-        self.CONFIG = load(self.NAME)
-        self.SHARED = path(self.CONFIG["shared"])
-        self.BACKUPS = path(self.CONFIG["backups"])
-
-    @abstractmethod
-    def sync(self) -> None:
-        """Synchronize this application's selected configuration."""
+    def __init__(self, setup: Setup):
+        self.setup = setup
+        self.CONFIG = self.DEFAULTS | setup.settings.get(self.NAME, {})
+        self.SHARED = setup.path(self.CONFIG["shared"])
+        self.BACKUPS = setup.path(self.CONFIG["backups"])
 
     @staticmethod
     def sensitive_key(key: str) -> bool:
@@ -81,21 +71,42 @@ class App(ABC):
         if isinstance(value, str):
             return "/Users/" in value or str(Path.home()) in value
         if isinstance(value, dict):
-            return any(self.sensitive_key(k) or self.local_data(v) for k, v in value.items())
+            return any(
+                self.sensitive_key(k) or self.local_data(k) or self.local_data(v)
+                for k, v in value.items()
+            )
         if isinstance(value, list):
             return any(self.local_data(v) for v in value)
         return False
 
-    def install(self, *, copy_settings: bool = True) -> None:
-        """Initialize app settings when this adapter has an installation step."""
+    @property
+    def marker(self) -> Path:
+        return self.setup.state / self.NAME / "installed"
 
-    def install_once(self, copy_settings: Callable[[], None], *, configured: bool) -> None:
-        marker = STATE / self.NAME / "installed"
-        if marker.exists():
+    def install(self, *, copy_settings: bool = True) -> None:
+        if self.marker.exists():
             return
-        if not configured:
-            copy_settings()
-        write_if_changed(marker, "Installed\n")
+        if copy_settings:
+            self.copy_settings()
+        else:
+            self.adopt_settings()
+        write_if_changed(self.marker, "Installed\n")
+
+    def adopt_settings(self) -> None:
+        """Keep existing settings when no preset is selected."""
+        self.sync()
+
+    @property
+    def fingerprints(self) -> Path:
+        return self.marker.with_name("fingerprints.json")
+
+    def previous(self) -> dict:
+        if not self.fingerprints.exists():
+            return {}
+        return json.loads(self.fingerprints.read_text())
+
+    def record(self, values: dict) -> None:
+        write_if_changed(self.fingerprints, json.dumps(values, sort_keys=True) + "\n")
 
     def write(self, target: Path, content: str) -> None:
         write_if_changed(target, content, self.BACKUPS)
