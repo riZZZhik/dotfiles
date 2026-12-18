@@ -158,6 +158,7 @@ setup-iterm:
 settings:
   codex:
     shared: config/codex/config.toml
+    private: ~/.dotfiles_secret/codex/mcp.toml
     destination: ~/.codex/config.toml
     backups: .private/backups/codex
     baseline: ~/.local/state/dotfiles/codex/baseline.toml

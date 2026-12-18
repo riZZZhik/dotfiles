@@ -18,6 +18,14 @@ def merge(base, local, shared, prefix=(), initial=False):
         return shared
     if not initial and shared == base:
         return local
+    # A concurrent edit cannot survive deletion as a partial server.
+    if (
+        len(prefix) == 2
+        and prefix[0] == "mcp_servers"
+        and base is not MISSING
+        and (local is MISSING or shared is MISSING)
+    ):
+        raise ValueError(f"Conflicting Codex setting: {'.'.join(prefix)}")
     values = (base, local, shared)
     if all(v is MISSING or isinstance(v, Mapping) for v in values):
         base, local, shared = ({} if v is MISSING else v for v in values)
@@ -107,16 +115,12 @@ class Codex(App):
             raise FileNotFoundError(
                 "Codex has no settings yet; export will retry after first setup."
             )
-        values = self.portable(tomlkit.parse(destination.read_text()))
-        content = tomlkit.dumps(values)
-        if not self.SHARED.exists() or tomlkit.parse(self.SHARED.read_text()) != values:
-            write_if_changed(self.SHARED, content)
-        write_if_changed(path(self.CONFIG["baseline"]), content)
+        self.sync(adopt=True)
 
-    def sync(self):
+    def sync(self, *, adopt=False):
         destination = path(self.CONFIG["destination"])
         baseline = path(self.CONFIG["baseline"])
-        files = (destination, self.SHARED, baseline)
+        files = (destination, self.SHARED, baseline, self.PRIVATE)
         if any(p.is_symlink() for p in files):
             raise ValueError("Codex sync files must not be symlinks.")
         originals = [p.read_text() if p.exists() else None for p in files]
@@ -128,21 +132,49 @@ class Codex(App):
                     + ", ".join(missing)
                     + ". To remove preferences intentionally, edit keys in the existing file."
                 )
-        local, shared, base = [tomlkit.parse(text or "") for text in originals]
-        values = merge(
-            self.portable(base),
-            self.portable(local),
-            self.portable(shared),
-            initial=originals[2] is None,
-        )
-        self.update(local, values, preserve_local=True)
-        self.update(shared, values)
+        local, shared, base, private = [tomlkit.parse(text or "") for text in originals]
+        if base.pop("_dotfiles_private_mcp", False) and originals[3] is None:
+            raise FileNotFoundError(f"Restore missing private MCP settings: {self.PRIVATE}")
+        private_servers = private.get("mcp_servers", {})
+        if private.keys() - {"mcp_servers"} or not isinstance(private_servers, Mapping):
+            raise ValueError("Private Codex settings must contain only MCP server tables.")
+        if self.portable(private).get("mcp_servers", {}) != private_servers:
+            raise ValueError("Private MCP servers must be HTTP definitions without local fields.")
+        repo = self.portable(shared)
+        if private_servers:
+            repo.setdefault("mcp_servers", {}).update(private_servers)
+        current = self.portable(local)
+        if adopt:
+            values = current
+        else:
+            values = merge(self.portable(base), current, repo, initial=originals[2] is None)
+            self.update(local, values, preserve_local=True)
+
+        public = dict(values)
+        servers = public.pop("mcp_servers", {})
+        shared_servers = {k: v for k, v in servers.items() if k not in private_servers}
+        if shared_servers:
+            public["mcp_servers"] = shared_servers
+        self.update(shared, public)
+        if private_servers:
+            # Adoption exports local settings without deleting private presets
+            # that have not yet been installed on this machine.
+            work = dict(private_servers) if adopt else {}
+            work.update({k: v for k, v in servers.items() if k in private_servers})
+            self.update(private, {"mcp_servers": work} if work else {})
         if any((p.read_text() if p.exists() else None) != old for p, old in zip(files, originals)):
             raise RuntimeError("Codex settings changed during sync; retry after edits finish.")
-        self.write(destination, tomlkit.dumps(local))
+        if not adopt:
+            self.write(destination, tomlkit.dumps(local))
+        if originals[3] is not None:
+            self.write(self.PRIVATE, tomlkit.dumps(private))
         self.write(self.SHARED, tomlkit.dumps(shared))
+        # A missing private file must not look like deletion of all its servers.
+        if private.get("mcp_servers"):
+            values = {**values, "_dotfiles_private_mcp": True}
         write_if_changed(baseline, tomlkit.dumps(values))
 
     def __init__(self):
         super().__init__()
-        self.WATCH_PATHS = (self.SHARED, path(self.CONFIG["destination"]))
+        self.PRIVATE = path(self.CONFIG["private"])
+        self.WATCH_PATHS = (self.SHARED, path(self.CONFIG["destination"]), self.PRIVATE)

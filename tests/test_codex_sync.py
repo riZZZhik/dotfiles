@@ -15,6 +15,7 @@ class CodexSyncTests(unittest.TestCase):
     def mcp_adapter(self, root, shared, local, baseline=None):
         settings = {
             **load("codex"),
+            "private": str(root / "private.toml"),
             "shared": str(root / "shared.toml"),
             "destination": str(root / "local.toml"),
             "baseline": str(root / "baseline.toml"),
@@ -25,6 +26,69 @@ class CodexSyncTests(unittest.TestCase):
                 Path(settings[key]).write_text(tomlkit.dumps(data))
         with patch("src.apps.base.load", return_value=settings):
             return Codex()
+
+    def test_copy_public_server_to_private_moves_it_and_preserves_local_auth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            server = {"url": "https://work.invalid", "http_headers_helper": "/local/auth"}
+            local = {"mcp_servers": {"work": server}}
+            adapter = self.mcp_adapter(root, {}, local)
+            target = root / "local.toml"
+            private = root / "private.toml"
+            private.touch()
+            adapter.sync()
+            self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), {
+                "mcp_servers": {"work": {"url": server["url"]}}
+            })
+            private.write_bytes(adapter.SHARED.read_bytes())
+            adapter.sync()
+            self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), {})
+            self.assertEqual(tomlkit.parse(target.read_text()), local)
+            server["url"] = "https://changed.invalid"
+            target.write_text(tomlkit.dumps(local))
+            adapter.sync()
+            self.assertEqual(tomlkit.parse(private.read_text()), {
+                "mcp_servers": {"work": {"url": server["url"]}}
+            })
+            self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), {})
+            private.unlink()
+            with self.assertRaises(FileNotFoundError):
+                adapter.sync()
+            self.assertEqual(tomlkit.parse(target.read_text()), local)
+            self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), {})
+
+    def test_private_deletion_conflicting_with_local_tool_edit_stops_before_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            adapter = self.mcp_adapter(root, {}, {})
+            private = root / "private.toml"
+            private.write_text('[mcp_servers.work]\nurl="https://work.invalid"\n')
+            adapter.sync()
+            target = root / "local.toml"
+            target.write_text(target.read_text() + '\n[mcp_servers.work.tools.internal]\nenabled=true\n')
+            private.write_text("")
+            before = {p: p.read_bytes() for p in root.glob("*.toml")}
+            with self.assertRaisesRegex(ValueError, "Conflicting Codex setting: mcp_servers.work"):
+                adapter.sync()
+            self.assertEqual(before, {p: p.read_bytes() for p in root.glob("*.toml")})
+
+    def test_private_adoption_preserves_presets_and_syncs_deletions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            server = {"url": "https://work.invalid"}
+            public = {"mcp_servers": {"new": {"url": "https://public.invalid"}}}
+            adapter = self.mcp_adapter(root, {}, public)
+            private = root / "private.toml"
+            private.write_text(tomlkit.dumps({"mcp_servers": {"preset": server}}))
+            adapter.adopt_settings()
+            self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), public)
+            adapter.sync()
+            target = root / "local.toml"
+            self.assertEqual(set(tomlkit.parse(target.read_text())["mcp_servers"]), {"new", "preset"})
+            target.write_text(tomlkit.dumps(public))
+            adapter.sync()
+            self.assertEqual(tomlkit.parse(private.read_text()), {})
+            self.assertEqual(tomlkit.parse(adapter.SHARED.read_text()), public)
 
     def test_mcp_export_keeps_stdio_local_and_shares_http_without_auth(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -152,6 +216,7 @@ class CodexSyncTests(unittest.TestCase):
             target.write_text('model="fixture"\n[projects.local]\ntrust_level="trusted"\n')
             settings = {
                 "shared": str(shared),
+                "private": str(root / "private.toml"),
                 "destination": str(target),
                 "baseline": str(root / "baseline"),
                 "backups": str(root / "backups"),
@@ -183,6 +248,7 @@ class CodexSyncTests(unittest.TestCase):
             )
             settings = {
                 "shared": str(shared),
+                "private": str(root / "private.toml"),
                 "destination": str(target),
                 "baseline": str(root / "baseline"),
                 "local_only": [["projects"], ["notify"], ["desktop", "local_path"]],
@@ -212,6 +278,7 @@ class CodexSyncTests(unittest.TestCase):
             target.write_text('[projects."/private/project"]\ntrust_level="trusted"\n')
             settings = {
                 "shared": str(shared),
+                "private": str(root / "private.toml"),
                 "destination": str(target),
                 "backups": str(root / "backups"),
                 "baseline": str(root / "baseline"),
@@ -246,6 +313,7 @@ class CodexSyncTests(unittest.TestCase):
                     "src.apps.base.load",
                     return_value={
                         "shared": str(shared),
+                        "private": str(root / "private.toml"),
                         "destination": str(target),
                         "backups": str(root / "backups"),
                         "baseline": str(root / "baseline"),
@@ -268,6 +336,7 @@ class CodexSyncTests(unittest.TestCase):
                 "src.apps.base.load",
                 return_value={
                     "shared": str(shared),
+                    "private": str(root / "private.toml"),
                     "destination": str(target),
                     "backups": str(root / "backups"),
                     "baseline": str(root / "base"),
@@ -304,6 +373,7 @@ class CodexSyncTests(unittest.TestCase):
                 "src.apps.base.load",
                 return_value={
                     "shared": str(shared),
+                    "private": str(root / "private.toml"),
                     "destination": str(target),
                     "backups": str(root / "backups"),
                     "baseline": str(root / "base"),
@@ -329,6 +399,7 @@ class CodexSyncTests(unittest.TestCase):
                     files[name].unlink()
                 settings = {
                     "shared": str(files["shared"]),
+                    "private": str(root / "private.toml"),
                     "destination": str(files["local"]),
                     "baseline": str(files["baseline"]),
                     "backups": str(root / "backups"),
@@ -352,6 +423,7 @@ class CodexSyncTests(unittest.TestCase):
                     "src.apps.base.load",
                     return_value={
                         "shared": str(root / "shared"),
+                        "private": str(root / "private.toml"),
                         "destination": str(root / "local"),
                         "baseline": str(root / "baseline"),
                         "backups": str(root / "backups"),
@@ -375,6 +447,7 @@ class CodexSyncTests(unittest.TestCase):
                     "src.apps.base.load",
                     return_value={
                         "shared": str(root / "shared"),
+                        "private": str(root / "private.toml"),
                         "destination": str(root / "local"),
                         "baseline": str(root / "baseline"),
                         "backups": str(root / "backups"),

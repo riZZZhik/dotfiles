@@ -45,9 +45,12 @@ url = "https://developers.openai.com/mcp"
 [plugins."computer-history@openai-bundled"]
 enabled = true
 
+[plugins."plan@openai-bundled"]
+enabled = true
+
 [desktop]
 ambient-suggestions-enabled = true
-appearanceDarkCodeThemeId = "raycast"
+appearanceDarkCodeThemeId = "catppuccin"
 appearanceDiffMarkerStyle = "color"
 appearanceLightCodeThemeId = "catppuccin"
 avatar-overlay-pet-visible = true
@@ -75,15 +78,15 @@ projectlessWorkspaceRoot = "/Users/d.s.barsukov/dev/Codex"
 dock-icon-preference = "space-system"
 
 [desktop.appearanceDarkChromeTheme]
-accent = "#ff6363"
+accent = "#cba6f7"
 contrast = 60
-ink = "#fefefe"
+ink = "#cdd6f4"
 opaqueWindows = false
-surface = "#101010"
+surface = "#1e1e2e"
 accentSource = "custom"
 
 [desktop.appearanceDarkChromeTheme.fonts]
-ui = '"FiraCode Nerd Font Mono"'
+code = '"FiraCode Nerd Font Mono"'
 [desktop.appearanceLightChromeTheme]
 accent = "#8839ef"
 contrast = 45
@@ -92,8 +95,8 @@ opaqueWindows = false
 surface = "#eff1f5"
 
 [desktop.appearanceDarkChromeTheme.semanticColors]
-diffAdded = "#59d499"
-diffRemoved = "#ff6363"
+diffAdded = "#a6e3a1"
+diffRemoved = "#f38ba8"
 skill = "#ad7bf9"
 
 [desktop.appearanceLightChromeTheme.semanticColors]

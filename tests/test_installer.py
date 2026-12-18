@@ -751,6 +751,7 @@ class InstallerTests(unittest.TestCase):
         adapter = SimpleNamespace(WATCH_PATHS=[self.root / "config/vscode"])
         codex_config = {
             "shared": str(self.root / "config/codex/config.toml"),
+            "private": str(home / "private.toml"),
             "destination": str(home / ".codex/config.toml"),
             "baseline": str(state / "codex-baseline.toml"),
             "backups": str(state / "backups"),
@@ -775,6 +776,7 @@ class InstallerTests(unittest.TestCase):
             self.assertIn(str(self.root / "config/setup.yaml"), data["WatchPaths"])
             self.assertIn(str(self.root / "src/apps/vscode.py"), data["WatchPaths"])
             self.assertIn(str(codex_adapter.SHARED), data["WatchPaths"])
+            self.assertIn(codex_config["private"], data["WatchPaths"])
             self.assertIn(codex_config["destination"], data["WatchPaths"])
             self.assertNotIn(str(home / ".codex"), data["WatchPaths"])
             self.assertFalse(any("sync.py" in p for p in data["ProgramArguments"]))
