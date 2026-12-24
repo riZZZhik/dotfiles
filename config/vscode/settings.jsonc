@@ -92,6 +92,7 @@
   "terminal.integrated.fontFamily": "'FiraCode Nerd Font', 'JetBrains Mono', Menlo, Monaco, 'Courier New', monospace",
   "terminal.integrated.cursorStyle": "line",
   "terminal.integrated.defaultProfile.linux": "zsh",
+  "terminal.integrated.gpuAcceleration": "on",
   "terminal.integrated.enableImages": true,
   // #endregion
 

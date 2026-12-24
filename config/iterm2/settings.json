@@ -1470,6 +1470,7 @@
         },
         "HotKey Modifier Activation": 0,
         "Progress Bar Color Scheme": "default",
+        "Show Rich Tab Content": false,
         "Mouse Reporting": true,
         "Disable Window Resizing": true,
         "Status Bar Layout": {
@@ -1630,7 +1631,6 @@
           "Alpha Component": 1.0,
           "Green Component": 0.0
         },
-        "Visual Bell": true,
         "Link Color (Light)": {
           "Red Component": 0.1980242282152176,
           "Color Space": "sRGB",
@@ -1638,6 +1638,7 @@
           "Alpha Component": 1.0,
           "Green Component": 0.5578983426094055
         },
+        "Visual Bell": true,
         "Ansi 1 Color (Dark)": {
           "Red Component": 0.7074432373046875,
           "Color Space": "sRGB",
