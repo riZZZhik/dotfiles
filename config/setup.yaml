@@ -128,7 +128,7 @@ setup-desktop:
     brew:
       - mas                         # https://github.com/mas-cli/mas                    — App Store command-line client
     cask:
-      - arc                         # https://arc.net
+      - yetanotherbrowser/tap/yab   # https://yetanotherbrowser.com
       - chatgpt                     # https://chatgpt.com
       - iina                        # https://iina.io                                   — Media player
       - notion                      # https://notion.com
@@ -140,7 +140,7 @@ setup-desktop:
       - netron                      # https://netron.app                                — Neural network model viewer
       - transmission                # https://transmissionbt.com                        — BitTorrent client
       - the-unarchiver              # https://theunarchiver.com
-      - bartender                   # https://macbartender.com                          — Menu bar organizer
+      - thaw                        # https://getthaw.app                           — Menu bar organizer
       - karabiner-elements          # https://karabiner-elements.pqrs.org               — Keyboard remapping
       - linearmouse                 # https://linearmouse.app                           — Mouse scrolling and acceleration
       - logi-options+               # https://logitech.com/en-us/software/logi-options-plus.html — Logitech device settings
