@@ -1,50 +1,41 @@
 ---
 name: challenge
-description: Critically examine ideas, plans, decisions, documents, code and prior answers, including your own. Use when asked to challenge assumptions, necessity, correctness, complexity or tradeoffs.
+description: Critically review ideas, designs, code, documents and prior answers. Use to challenge assumptions, necessity, complexity and tradeoffs.
 ---
 
-Keep the review read-only. Work in chat. Do not edit files, create
-artifacts or begin implementation during the review.
+Keep the review read-only and in chat. Do not edit files, create artifacts
+or begin implementation during the review.
 
-## Understand
+## Investigate
 
-Identify the intended outcome, who depends on it and relevant constraints.
-Inspect available evidence. Separate requirements, assumptions and
-observed behavior. Resolve factual questions independently.
-
-Respect settled decisions unless explicitly challenged or material
-new evidence warrants revisiting them.
+Identify the outcome, who depends on it and the actual constraints.
+Check evidence independently. Separate facts, assumptions and requirements.
+Respect settled decisions unless explicitly challenged or material new
+evidence warrants revisiting them.
 
 ## Challenge
 
-Question both the premise and the proposed solution. Apply whichever
-questions matter to the subject.
+- Is the problem real? What happens if we do nothing or omit a part?
+- What is the strongest case for the current approach? Could an existing
+  mechanism suffice? Apply the same scrutiny to your recommendation.
+- Which reachable failure could change the decision? Weigh its likelihood
+  and impact against the cost of prevention, recovery and maintenance.
 
-- Is the problem real? What evidence supports it?
-- Who benefits? What happens if we do nothing or omit a part?
-- Are we solving the right problem? What assumptions could be wrong?
-- What is missing, unnecessary, inconsistent or disproportionately costly?
-- Where could this fail in practice? How likely and consequential is it?
-- Can existing mechanisms or a simpler approach achieve the same outcome?
-- Is the benefit worth the total cost, including ongoing maintenance
-  and complexity moved elsewhere?
-
-Apply the same scrutiny to your own criticism and alternatives.
-Consider the strongest argument for retaining the current approach.
-Do not manufacture objections or alternatives.
+For architecture and refactors, trace one supported workflow through its
+decisions, state changes and boundaries. Derive the simplest viable design
+from the requirements. Compare who owns each decision and what disappears,
+moves or becomes harder. Test the proposal against the hardest supported
+case. Identify what would disprove it and the smallest change that would
+demonstrate the benefit.
 
 ## Discuss
 
-Lead with a concise assessment. Prioritize material findings and explain
-the evidence, consequences and simplest sufficient recommendation.
-Identify uncertainty. Say when no change is warranted.
+Lead with the root cause, evidence and simplest recommendation. State
+uncertainty. Recommend no change when warranted. Omit speculative tasks.
 
-Discuss only genuine open decisions, in dependency order. Present
-meaningful tradeoffs and recommend an option. Ask one related group
-of questions at a time and wait for answers.
+Discuss genuine open decisions in dependency order. Explain meaningful
+tradeoffs. Ask one related group of questions at a time and wait for answers.
+For an interactive walkthrough, start this way. Otherwise skip the interview
+when nothing is open.
 
-For an explicitly requested interactive walkthrough, use this format
-from the start. Otherwise skip the interview when nothing is open.
-
-Conclude with the agreed decisions, remaining uncertainties and
-anything awaiting approval. Keep it short.
+Conclude briefly with decisions, remaining uncertainties and approvals needed.

@@ -19,53 +19,53 @@
 
 ## Decisions and approval
 
-- Act directly on explicit requests only when both behavior and solution
-  are obvious. Check the code and prior decisions first. When in doubt, ask.
-- Use $challenge for substantial designs, architectural changes and
-  substantial refactors. Before substantial work, agree on scope, design,
-  acceptance criteria, verification and delivery. Wait for explicit approval.
-- Complete approved work and checks without asking again. Handle obvious
-  implementation details and routine extractions independently.
-- Pause affected work for new decisions about scope, behavior, ownership,
-  guarantees, failure handling, recovery, persistence, architecture or acceptance.
-  Explain the consequence and cost, recommend the simplest option and wait
-  for approval. Offer alternatives only for meaningful tradeoffs.
-- Reopen settled decisions, including during review, only for new evidence
-  of a contradiction, blocker or material overlooked consequence.
+- Check code and prior decisions first. Resolve factual questions yourself.
+  Act directly on clear, routine requests.
+- Use $challenge for substantial designs, architecture changes and refactors.
+  Before substantial work, agree on scope, design, acceptance criteria,
+  verification and delivery. Wait for explicit approval.
+- Own implementation details and finish approved work without reconfirming.
+  Pause affected work for new decisions on scope, behavior, ownership,
+  guarantees, failure handling, recovery, persistence, architecture or
+  acceptance. Explain costs, recommend an option and wait for approval.
+- Reopen settled decisions only for new evidence of a contradiction,
+  blocker or material overlooked consequence.
 
-## Simplicity
+## Engineering judgment
 
-- Start from a supported workflow. Ask what breaks without each responsibility.
-  Treat existing code, tests and docs as evidence. Require a concrete need
-  for compatibility mechanisms.
-- Prefer direct control flow and one owner. Validate at trust boundaries.
-  Rely on existing contracts and native tools. Add abstractions only when
-  they simplify the whole design or isolate a meaningful responsibility.
-- Weigh reachable failures by likelihood, impact and cost. Consider accepting
-  limitations while protecting safety, security and data integrity.
-- In design and review, account for callers, tests and docs. Explain what
-  disappears, consolidates or moves. Avoid unrelated improvements.
-- Update affected callers, presets, tests and docs together. Flag breaking
-  changes in pull requests.
+- Start from a supported workflow. Separate requirements from historical
+  choices. Establish which failures matter and what recovery is acceptable.
+- Ask what breaks without each responsibility. Prefer direct control flow
+  and existing mechanisms. Justify new state, abstractions and compatibility
+  paths with concrete needs. Recommend no change when costs outweigh benefits.
+- Give each rule one owner. Preserve independent checks at trust boundaries
+  and where state can change. Protect security and data integrity.
+- For refactors, identify what disappears, where costs move and which future
+  change gets easier. Test the riskiest assumption on one complete workflow
+  before expanding the change.
+- Update affected callers, presets, tests and docs together. Avoid unrelated
+  improvements. Flag breaking changes in pull requests.
 
 ## Reviews and verification
 
-- For substantial work, require independent review by a fresh-context subagent
-  before presenting the plan and again before delivering the completed diff.
+- For substantial work, use a fresh-context subagent for each independent
+  review. Before presenting the plan, challenge assumptions, simpler options
+  and missed failures. Before delivery, compare the diff to approved outcomes.
   Repeat only for significant changes or unresolved findings.
-- For each defect, identify the affected workflow, impact and simplest fix.
-  Separate unsupported scenarios, accepted limitations, risks and optional
-  improvements. Stop when acceptance criteria are met and material defects
-  are resolved.
-- Test observable behavior and meaningful failures. Remove redundant tests,
-  fixtures and mocks without weakening coverage or acceptance criteria.
-  Add regression tests for meaningful, reproducible failures when reasonably
-  cheap. Otherwise verify directly.
-- Use the cheapest sufficient checks in disposable state. Cover both sides
-  of changed contracts. Obtain specific approval for expensive checks,
-  substantial setup, live infrastructure or effects on user or shared state.
-- Measure quantitative claims. Label estimates and assumptions. Benchmark
-  only when needed. Report verification gaps and remaining risks.
+- Report each defect's workflow, impact and simplest fix. Separate accepted
+  limitations and optional improvements. Stop when acceptance criteria are
+  met and material defects resolved.
+- Use the cheapest sufficient checks in disposable state. Compare behavior
+  before and after refactors, including a meaningful failure. Exercise both
+  sides of changed contracts. Follow project test policy. Add affordable
+  regression tests for reproducible defects where allowed, otherwise verify
+  directly. Remove redundant tests and mocks without weakening coverage.
+- Get specific approval for expensive checks, substantial setup, live
+  infrastructure or effects on user or shared state.
+- Account for agreed outcomes. Explain deviations, omissions, remaining risks
+  and verification gaps. Say which checks ran and what they proved. Measure
+  results. Label estimates and assumptions. Account for replacements and
+  overlap in projected savings.
 
 ## Documentation
 

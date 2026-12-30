@@ -1,5 +1,5 @@
 model = "gpt-6.3-astra"
-model_reasoning_effort = "medium"
+model_reasoning_effort = "high"
 model_verbosity = "low"
 model_post_turn_compact_threshold_percent = 75
 tool_output_token_limit = 4000
@@ -120,18 +120,33 @@ status_line_use_colors = true
 hide_rate_limit_model_nudge = true
 
 [tui.presets.1]
-label = "Explore and plan"
+label = "Investigate and design"
 input = """
-Investigate the problem or desired outcome described in this chat. If none is stated, ask for it.
-Recommend the simplest sufficient change, define how we will verify it, and identify any decisions you need from me.
-Identify demanding checks separately, with expected cost, side effects and a cheaper alternative; they need explicit approval.
-Stay read-only. Include the proposed delivery boundary.
+Stay read-only. Investigate the requested outcome and challenge the current design.
+Recommend the simplest solution. Explain what disappears, the hardest supported case, verification and the delivery boundary.
+Identify decisions I need to make. For demanding checks, give the cost, side effects and a cheaper alternative.
 """
 
 [tui.presets.2]
-label = "Approve and finish"
+label = "Implement"
 input = """
-Implement the agreed plan and perform agreed verification. Run demanding checks only if I explicitly approved those specific checks; this prompt alone does not authorize them. Report any verification gaps.
-Commit and integrate the selected changes into main, then clean up completed task branches/worktrees.
+Implement the approved plan end to end. Test the riskiest assumption first and run agreed checks.
+Report material deviations and verification gaps. Demanding checks still require specific approval.
+Leave the changes local for review. No integration, push, deployment or cleanup.
+"""
+
+[tui.presets.3]
+label = "Independent review"
+input = """
+Stay read-only. Have a fresh-context subagent review the diff against the request and approved design.
+Check correctness, unnecessary complexity, missing verification and unsupported completion claims.
+Report material findings with evidence and the simplest fixes.
+"""
+
+[tui.presets.4]
+label = "Finish locally"
+input = """
+Complete agreed verification. If it passes, commit the selected changes and integrate into the agreed local target.
+Check ownership and outstanding work before cleaning up completed task branches and worktrees.
 Preserve unrelated work and running previews. No push or deployment.
 """
